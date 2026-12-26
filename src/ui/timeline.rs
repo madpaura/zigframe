@@ -240,6 +240,8 @@ pub(super) fn show(ui: &mut Ui, d: &mut Doc) {
                                 _ => 0.0,
                             };
                             n.start = snap(o.start + by).clamp(lo, o.end() - 0.1);
+                            n.path = o.path.clone();
+                            n.shift_path(n.start - o.start);
                             n.dur = o.end() - n.start;
                             if let (Kind::Audio { src_in, .. }, Kind::Audio { src_in: s0, .. }) = (&mut n.kind, &o.kind) {
                                 *src_in = s0 + n.start - o.start;
@@ -272,14 +274,14 @@ pub(super) fn show(ui: &mut Ui, d: &mut Doc) {
                 } else {
                     d.p = g.origin.clone();
                     if g.part == Part::Head {
-                        let to = c.src_in + (snap(s + by) - s) * c.speed;
-                        let to = if most == f64::MAX { c.src_in + (snap(s + by) - s) } else { to.max(0.0) }.min(c.src_out - MIN_LEN * c.speed);
-                        let cut = (to - c.src_in) / c.speed;
+                        let to = c.src_in + (snap(s + by) - s) * c.pace();
+                        let to = if most == f64::MAX { c.src_in + (snap(s + by) - s) } else { to.max(0.0) }.min(c.src_out - MIN_LEN * c.pace());
+                        let cut = (to - c.src_in) / c.pace();
                         if cut > 0.0 { d.p.close_gap(s, s + cut) } else { d.p.open_gap(s, -cut) }
                         d.p.clips[i].src_in = to;
                     } else {
-                        let to = (c.src_out + (snap(e + by) - e) * c.speed).clamp(c.src_in + MIN_LEN * c.speed, most);
-                        let add = (to - c.src_out) / c.speed;
+                        let to = (c.src_out + (snap(e + by) - e) * c.pace()).clamp(c.src_in + MIN_LEN * c.pace(), most);
+                        let add = (to - c.src_out) / c.pace();
                         if add < 0.0 { d.p.close_gap(e + add, e) } else { d.p.open_gap(e, add) }
                         d.p.clips[i].src_out = to;
                     }
@@ -351,7 +353,7 @@ fn paint_clip(p: &egui::Painter, proj: &Project, i: usize, r: Rect, vis: Rect, s
     let fill = if selected { Color32::from_rgb(47, 83, 138) } else { Color32::from_rgb(36, 60, 99) };
     p.rect_filled(body, CornerRadius::same(5), fill);
     if let Some(m) = m {
-        let per_pt = c.speed / scale as f64;
+        let per_pt = c.pace() / scale as f64;
         let t0 = c.src_in + ((body.left() - r.left()) as f64) * per_pt;
         let waves: Vec<(&PathBuf, f32, Color32)> = [
             (m.mic.as_ref(), proj.mix.mic, Color32::from_rgb(126, 190, 255)),
@@ -367,7 +369,7 @@ fn paint_clip(p: &egui::Painter, proj: &Project, i: usize, r: Rect, vis: Rect, s
             paint_wave(p, f, z, t0, per_pt, g, col.gamma_multiply(0.85));
         }
         if body.width() > 46.0 {
-            let mut name = if (c.speed - 1.0).abs() > 1e-6 { format!("{}×  ", c.speed) } else { String::new() };
+            let mut name = if c.frozen() { "Freeze  ".into() } else if c.ramp > 0.0 { format!("{}× to {}×  ", c.speed, c.ramp) } else if (c.speed - 1.0).abs() > 1e-6 { format!("{}×  ", c.speed) } else { String::new() };
             name += &m.name;
             if c.muted {
                 name = format!("(muted) {name}");

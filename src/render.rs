@@ -1,6 +1,6 @@
 //! Draws one finished frame of the project. Preview and export share this code, so they always match.
 use crate::media::{Decoder, View, Yuv};
-use crate::{mouse, paint};
+use crate::{effects, mouse, paint};
 use crate::project::*;
 use crate::scale::{RectF, blit};
 use crate::text::{Fonts, Sprite, Style, UNSEEN};
@@ -30,6 +30,7 @@ pub struct Renderer {
     /// The backdrop with the shadow of a picture that is standing still.
     shaded: Option<(String, Option<Yuv>)>,
     photo: Option<(PathBuf, Option<image::RgbImage>)>,
+    person: crate::person::Finder,
     /// Captions, with what they were made from.
     lines: Option<(Vec<Clip>, Vec<usize>, usize, Vec<crate::captions::Line>)>,
     tick: u64,
@@ -53,9 +54,14 @@ pub fn cam_rect(c: &Clip, fw: f64, fh: f64, zoom: f64) -> RectF {
 fn spots(p: &Project, c: &Clip, m: &Media, fw: f64, fh: f64, zoom: f64) -> (Spot, Spot) {
     let pad = p.look.padding * fw.min(fh);
     let stage = RectF::new(pad, pad, fw - 2.0 * pad, fh - 2.0 * pad);
-    let radius = p.look.radius * fw.min(fh);
+    let u = fw.min(fh);
+    let radius = p.look.radius * u;
+    // A device frame needs its own room around the screen.
+    let room = effects::frame_room(p.look.frame).map(|v| v * u);
+    let inner = |r: RectF| RectF::new(r.x + room[0], r.y + room[1], r.w - room[0] - room[2], r.h - room[1] - room[3]);
+    let edge = effects::frame_corner(p.look.frame, p.look.radius) * u;
     match if m.camera.is_some() { c.layout } else { Layout::Screen } {
-        Layout::Screen => (Some((stage, c.fill, radius)), None),
+        Layout::Screen => (Some((inner(stage), c.fill, edge)), None),
         Layout::Camera => (None, Some((stage, true, radius))),
         Layout::ScreenCam => {
             let b = cam_rect(c, fw, fh, zoom);
@@ -64,16 +70,16 @@ fn spots(p: &Project, c: &Clip, m: &Media, fw: f64, fh: f64, zoom: f64) -> (Spot
                 Shape::Rounded => b.h * c.cam.round,
                 Shape::Square => 0.0,
             };
-            (Some((stage, c.fill, radius)), Some((b, true, r)))
+            (Some((inner(stage), c.fill, edge)), Some((b, true, r)))
         }
         Layout::Split => {
             let g = pad * 0.5;
             if fh > fw {
                 let hh = stage.h / 2.0 - g / 2.0;
-                (Some((RectF { h: hh, ..stage }, true, radius)), Some((RectF { y: stage.y + stage.h - hh, h: hh, ..stage }, true, radius)))
+                (Some((inner(RectF { h: hh, ..stage }), true, edge)), Some((RectF { y: stage.y + stage.h - hh, h: hh, ..stage }, true, radius)))
             } else {
                 let cw = stage.w * 0.3 - g / 2.0;
-                (Some((RectF { w: stage.w * 0.7 - g / 2.0, ..stage }, c.fill, radius)), Some((RectF { x: stage.x + stage.w - cw, w: cw, ..stage }, true, radius)))
+                (Some((inner(RectF { w: stage.w * 0.7 - g / 2.0, ..stage }), c.fill, edge)), Some((RectF { x: stage.x + stage.w - cw, w: cw, ..stage }, true, radius)))
             }
         }
     }
@@ -101,7 +107,7 @@ fn followed(p: &Project, t: f64, scale: f64) -> Option<(f64, f64)> {
     let f = fitted(m.size.0 as f64, m.size.1 as f64, c.crop, area, fill);
     // How much of the recording the view spans, which differs from `scale` with a border or a crop.
     let shown = (f.0.w / m.size.0 as f64 * fw / f.1.w).max(f.0.h / m.size.1 as f64 * fh / f.1.h) / scale;
-    let (x, y) = on_canvas(m, f, track.camera(c.src_in + (t - start) * c.speed, 1.0 / shown.min(0.95)));
+    let (x, y) = on_canvas(m, f, track.camera(c.src(t - start), 1.0 / shown.min(0.95)));
     Some((x / fw, y / fh))
 }
 
@@ -109,9 +115,9 @@ fn followed(p: &Project, t: f64, scale: f64) -> Option<(f64, f64)> {
 pub fn zoom_at(p: &Project, t: f64) -> (f64, f64, f64) {
     let mut best: Option<(f64, f64, f64, f64, bool)> = None;
     for o in &p.overlays {
-        if let Kind::Zoom { x, y, scale, follow } = o.kind {
+        if let Kind::Zoom { x, y, scale, follow, .. } = o.kind {
             if t >= o.start && t < o.end() {
-                let s = 1.0 + (scale - 1.0) * o.ease(t, 0.6);
+                let s = 1.0 + (scale - 1.0) * o.moved(t);
                 if best.is_none_or(|b| s > b.0) {
                     best = Some((s, x, y, scale, follow));
                 }
@@ -123,12 +129,70 @@ pub fn zoom_at(p: &Project, t: f64) -> (f64, f64, f64) {
     // While zooming in, the view heads straight for its final frame.
     let edge = |v: f64| (v - 0.5 / scale).clamp(0.0, 1.0 - 1.0 / scale);
     let k = if scale > 1.0 { (1.0 - 1.0 / s) / (1.0 - 1.0 / scale) } else { 0.0 };
-    (s, edge(x) * k, edge(y) * k)
+    // A springy zoom may shoot past its goal, but never past the edge of the picture.
+    let most = 1.0 - 1.0 / s.max(1.0);
+    (s.max(1.0), (edge(x) * k).clamp(0.0, most), (edge(y) * k).clamp(0.0, most))
+}
+/// How far the picture leans at time t, in degrees.
+fn tilt_at(p: &Project, t: f64) -> (f64, f64) {
+    p.overlays.iter().filter(|o| t >= o.start && t < o.end()).fold((0.0, 0.0), |a, o| match o.kind {
+        Kind::Zoom { tilt, .. } => { let k = o.moved(t); (a.0 + tilt.0 * k, a.1 + tilt.1 * k) }
+        _ => a,
+    })
+}
+
+/// The transition running at time t: (number of the clip that comes in, how far along).
+fn joining(p: &Project, t: f64) -> Option<(usize, f64)> {
+    let mut s = 0.0;
+    for (i, c) in p.clips.iter().enumerate() {
+        if i > 0 && c.join != Join::Cut {
+            let d = c.join_len.min(p.clips[i - 1].len()).min(c.len()).max(1e-3);
+            let k = (t - s) / d + 0.5;
+            if (0.0..1.0).contains(&k) {
+                return Some((i, k));
+            }
+        }
+        s += c.len();
+        if s > t + 3.0 {
+            break;
+        }
+    }
+    None
+}
+
+/// Something big moves between these two moments, enough for the eye to see it smeared.
+fn moving(p: &Project, a: f64, b: f64) -> bool {
+    let (x, y) = (zoom_at(p, a), zoom_at(p, b));
+    if (x.0 - y.0).abs() + (x.1 - y.1).abs() * x.0 + (x.2 - y.2).abs() * x.0 > 0.004 || tilt_at(p, a) != tilt_at(p, b) {
+        return true;
+    }
+    if joining(p, a).is_some_and(|(i, _)| matches!(p.clips[i].join, Join::Slide | Join::Zoom | Join::Glide)) {
+        return true;
+    }
+    let Some((i, s)) = p.clip_at(a) else { return false };
+    let c = &p.clips[i];
+    let Some(track) = p.media(c.media).and_then(|m| m.mouse.as_ref()).and_then(|f| mouse::get(f)).filter(|_| p.pointer.show) else { return false };
+    let (m, n) = (track.at(c.src(a - s), p.pointer.smooth), track.at(c.src(b - s), p.pointer.smooth));
+    (m[0] - n[0]).abs() + (m[1] - n[1]).abs() > 0.006
+}
+fn between(a: RectF, b: RectF, k: f64) -> RectF {
+    let f = |a: f64, b: f64| a + (b - a) * k;
+    RectF::new(f(a.x, b.x), f(a.y, b.y), f(a.w, b.w), f(a.h, b.h))
+}
+/// Places on the way from one layout to another. A part that only one of them has grows or shrinks.
+fn glide(a: Spot, b: Spot, k: f64) -> Spot {
+    let dot = |r: RectF| RectF::new(r.x + r.w / 2.0, r.y + r.h / 2.0, 0.0, 0.0);
+    match (a, b) {
+        (Some(a), Some(b)) => Some((between(a.0, b.0, k), if k < 0.5 { a.1 } else { b.1 }, a.2 + (b.2 - a.2) * k)),
+        (Some(a), None) => Some((between(a.0, dot(a.0), k), a.1, a.2 * (1.0 - k))),
+        (None, Some(b)) => Some((between(dot(b.0), b.0, k), b.1, b.2 * k)),
+        _ => None,
+    }
 }
 
 impl Renderer {
     pub fn new(sharp: bool) -> Self {
-        Renderer { slots: HashMap::new(), warm: vec![], fonts: None, sprites: HashMap::new(), back: None, shaded: None, photo: None, lines: None, tick: 0, sharp }
+        Renderer { slots: HashMap::new(), warm: vec![], fonts: None, sprites: HashMap::new(), back: None, shaded: None, photo: None, person: Default::default(), lines: None, tick: 0, sharp }
     }
 
     fn open<'a>(key: Key, path: &PathBuf, slots: &'a mut HashMap<Key, Slot>, warm: &mut Vec<Warm>, tick: u64) -> Option<&'a mut Decoder> {
@@ -182,117 +246,247 @@ impl Renderer {
     }
 
     pub fn frame(&mut self, p: &Project, t: f64, w: usize, h: usize) -> Yuv {
-        self.tick += 1;
+        // As long as a film camera's shutter is open.
+        let open = 0.5 / p.fps.max(1) as f64;
+        if p.look.motion_blur && self.sharp && moving(p, t, t + open) {
+            const N: usize = 10;
+            let v: Vec<Yuv> = (0..N).map(|i| self.moment(p, t + open * i as f64 / N as f64, w, h)).collect();
+            return effects::average(&v);
+        }
+        self.moment(p, t, w, h)
+    }
+
+    /// One clip at time t with its background, before titles and other things on top.
+    fn clip(&mut self, p: &Project, i: usize, t: f64, zoom: (f64, f64, f64), other: Option<(usize, f64)>, w: usize, h: usize) -> Yuv {
         let mut out = Yuv::default();
         let (fw, fh) = (w as f64, h as f64);
-        let zoom = zoom_at(p, t);
-        let zoomed = |r: RectF| RectF::new((r.x / fw - zoom.1) * zoom.0 * fw, (r.y / fh - zoom.2) * zoom.0 * fh, r.w * zoom.0, r.h * zoom.0);
-        let plain = |r: RectF| r;
+        let (c, start) = (&p.clips[i], p.clip_start(i));
+        self.prepare(p, i, start + c.len() - t);
+        if let Some(m) = p.media(c.media) {
+            // Transitions look a little past the ends of a clip.
+            let last = if m.still || c.frozen() { f64::MAX } else { m.duration.max(c.src_out) };
+            let inside = t < start + c.len() && t >= start;
+            let src_t = c.src(t - start).clamp(0.0, if inside { c.src_out } else { last } - 1e-4);
+            let speed = c.rate(t - start);
+            let (mut screen, mut cam) = spots(p, c, m, fw, fh, zoom.0);
+            let mut inset = c.layout == Layout::ScreenCam;
+            if let Some((j, k)) = other {
+                if let Some(n) = p.media(p.clips[j].media) {
+                    let (a, b) = spots(p, &p.clips[j], n, fw, fh, zoom.0);
+                    // Full-size pictures stay below while the camera grows over them.
+                    screen = if screen.is_some() && a.is_some() { glide(screen, a, k) } else { screen.or(a) };
+                    cam = glide(cam, b, k);
+                    inset |= p.clips[j].layout == Layout::ScreenCam;
+                }
+            }
+            let screen = screen.and_then(|s| Some((s, m.video.as_ref()?)));
+            let cam = cam.filter(|s| s.0.w > 3.0 && s.0.h > 3.0).and_then(|s| Some((s, m.camera.as_ref()?)));
+            let moment = t;
 
-        if let Some((i, start)) = p.clip_at(t).filter(|&(i, s)| t < s + p.clips[i].len()) {
-            let c = &p.clips[i];
-            self.prepare(p, i, start + c.len() - t);
-            if let Some(m) = p.media(c.media) {
-                let src_t = (c.src_in + (t - start) * c.speed).min(c.src_out - 1e-4);
-                let (screen, cam) = spots(p, c, m, fw, fh, zoom.0);
-                let screen = screen.and_then(|s| Some((s, m.video.as_ref()?)));
-                let cam = cam.and_then(|s| Some((s, m.camera.as_ref()?)));
+            if let Some(((area, fill, r), path)) = screen {
+                let tilt = tilt_at(p, t);
+                let tilted = tilt.0.abs() + tilt.1.abs() > 0.02;
+                // A leaning picture is first drawn flat and whole, large enough to stay sharp; the zoom comes with the lean.
+                let big = if tilted { zoom.0.clamp(1.0, 2.0) } else { 1.0 };
+                let (w1, h1, view) = (((w as f64 * big) as usize) & !1, ((h as f64 * big) as usize) & !1, zoom);
+                let zoom = if tilted { (1.0, 0.0, 0.0) } else { zoom };
+                let (fw, fh) = (w1 as f64, h1 as f64);
+                let (area, r) = (RectF::new(area.x * big, area.y * big, area.w * big, area.h * big), r * big);
+                let u = fw.min(fh);
+                let edge = p.look.shadow * u * 0.06;
+                let zoomed = |r: RectF| RectF::new((r.x / fw - zoom.1) * zoom.0 * fw, (r.y / fh - zoom.2) * zoom.0 * fh, r.w * zoom.0, r.h * zoom.0);
+                let v = Self::open((c.id, false), path, &mut self.slots, &mut self.warm, self.tick).and_then(|d| d.at(src_t));
+                let (sw, sh) = v.as_ref().map_or((m.size.0 as f64, m.size.1 as f64), |v| (v.w as f64, v.h as f64));
+                let place = fitted(sw, sh, c.crop, area, fill);
+                let to = zoomed(if other.is_some() { place.1 } else { snap(place.1) });
+                let r = r * zoom.0;
+                let whole = effects::frame_rect(p.look.frame, to, u * zoom.0);
+                let whole_r = match p.look.frame {
+                    Frame::None => r,
+                    Frame::Phone => 0.07 * u * zoom.0,
+                    Frame::Laptop => 0.022 * u * zoom.0,
+                    _ => p.look.radius.max(0.012) * u * zoom.0,
+                };
+                let mut bare = None;
+                // A backdrop that nobody can see is not worth drawing.
+                let covered = v.is_some() && r < 0.5 && !tilted && to.x <= 0.0 && to.y <= 0.0 && to.x + to.w >= fw && to.y + to.h >= fh;
+                match (&v, p.look.kind) {
+                    _ if tilted => {
+                        let mut b = Yuv::new(w, h);
+                        match (&v, p.look.kind) {
+                            (Some(v), Back::Screen) => blurred(v, p.look.blur, &mut b),
+                            _ => b = Self::backdrop(&p.look, moment, w, h, Default::default(), &mut self.back, &mut self.shaded, &mut self.photo),
+                        }
+                        out = Yuv::new(w1, h1);
+                        blit(&b.view(), RectF::new(0.0, 0.0, w as f64, h as f64), &mut out, RectF::new(0.0, 0.0, fw, fh), 0.0, false);
+                        paint::shadow(&mut out, whole, whole_r, edge, 0.6);
+                        bare = Some(b);
+                    }
+                    _ if covered => out = Yuv::new(w, h),
+                    (Some(v), Back::Screen) => {
+                        out = Yuv::new(w, h);
+                        blurred(v, p.look.blur, &mut out);
+                        paint::shadow(&mut out, whole, whole_r, edge * zoom.0, 0.6);
+                    }
+                    _ => out = Self::backdrop(&p.look, moment, w, h, (whole, whole_r, edge * zoom.0), &mut self.back, &mut self.shaded, &mut self.photo),
+                }
+                let line = effects::frame(&mut out, p.look.frame, p.look.frame_light, to, u * zoom.0, whole_r);
+                if let Some(v) = v {
+                    let fixed = effects::tuned(&v, &c.tune);
+                    blit(&fixed.as_ref().map_or(v, |f| f.view()), place.0, &mut out, to, r, self.sharp);
+                }
+                if let Some(track) = m.mouse.as_ref().and_then(|f| mouse::get(f)) {
+                    let at = |at: [f64; 2]| {
+                        let (x, y) = on_canvas(m, fitted(m.size.0 as f64, m.size.1 as f64, c.crop, area, fill), at);
+                        let r = zoomed(RectF::new(x, y, 0.0, 0.0));
+                        (r.x, r.y)
+                    };
+                    let own = p.pointer.picture.as_ref().filter(|_| p.pointer.arrow == Arrow::Picture && p.pointer.show).cloned();
+                    let size = draw_pointer(p, &track, src_t, speed, &mut out, to, zoom.0, own.is_some(), &at);
+                    if let (Some(f), Some((x, y, size, alpha))) = (own, size) {
+                        let px = (size.round() as usize).max(2);
+                        let s = self.sprite(format!("p{}|{px}", f.display()), |_| Sprite::image(&f, px));
+                        s.draw(&mut out, (x - p.pointer.tip.0 * s.w as f64) as i64, (y - p.pointer.tip.1 * s.h as f64) as i64, alpha as f32);
+                    }
+                }
+                if let Some(a) = line.filter(|_| !p.look.address.trim().is_empty()) {
+                    let px = (a.h * 0.55) as f32;
+                    let ink = if p.look.frame_light { [70, 74, 82] } else { [190, 194, 204] };
+                    let s = self.sprite(format!("a{px}{ink:?}{}", p.look.address), |f| {
+                        let look = TextLook { bold: false, shadow: false, align: Align::Left, ..Default::default() };
+                        Some(f.write(&[(p.look.address.trim(), ink)], &Style { look: &look, px, max_w: a.w as f32 * 0.95, backing: false }))
+                    });
+                    s.draw(&mut out, (a.x + a.h * 0.4) as i64, (a.y + (a.h - s.h as f64) / 2.0) as i64, 1.0);
+                }
+                if let Some(back) = bare {
+                    // Whatever is fixed to the picture leans with it.
+                    self.pinned(p, t, zoom, &mut out);
+                    out = effects::lean(&out, &back, whole, edge * 1.2, tilt, view);
+                }
+            }
+            if let Some(((area, _, r), path)) = cam {
+                let area = if other.is_some() { area } else { snap(area) };
                 let edge = p.look.shadow * fw.min(fh) * 0.06;
-
-                if let Some(((area, fill, r), path)) = screen {
-                    let v = Self::open((c.id, false), path, &mut self.slots, &mut self.warm, self.tick).and_then(|d| d.at(src_t));
-                    let (sw, sh) = v.as_ref().map_or((m.size.0 as f64, m.size.1 as f64), |v| (v.w as f64, v.h as f64));
-                    let place = fitted(sw, sh, c.crop, area, fill);
-                    let to = zoomed(snap(place.1));
-                    let r = r * zoom.0;
-                    // A backdrop that nobody can see is not worth drawing.
-                    let covered = v.is_some() && r < 0.5 && to.x <= 0.0 && to.y <= 0.0 && to.x + to.w >= fw && to.y + to.h >= fh;
-                    match (&v, p.look.kind) {
-                        _ if covered => out = Yuv::new(w, h),
-                        (Some(v), Back::Screen) => {
-                            out = Yuv::new(w, h);
-                            blurred(v, p.look.blur, &mut out);
-                            paint::shadow(&mut out, to, r, edge * zoom.0, 0.6);
-                        }
-                        _ => out = Self::backdrop(&p.look, w, h, (to, r, edge * zoom.0), &mut self.back, &mut self.shaded, &mut self.photo),
-                    }
-                    if let Some(v) = v {
-                        blit(&v, place.0, &mut out, to, r, self.sharp);
-                    }
-                    if let Some(track) = m.mouse.as_ref().and_then(|f| mouse::get(f)) {
-                        draw_pointer(p, &track, src_t, c.speed, &mut out, to, zoom.0, &|at| {
-                            let (x, y) = on_canvas(m, fitted(m.size.0 as f64, m.size.1 as f64, c.crop, area, fill), at);
-                            let r = zoomed(RectF::new(x, y, 0.0, 0.0));
-                            (r.x, r.y)
-                        });
-                    }
+                if out.w == 0 {
+                    out = Self::backdrop(&p.look, moment, w, h, (area, r, edge), &mut self.back, &mut self.shaded, &mut self.photo);
                 }
-                if let Some(((area, _, r), path)) = cam {
-                    if out.w == 0 {
-                        out = Self::backdrop(&p.look, w, h, (snap(area), r, edge), &mut self.back, &mut self.shaded, &mut self.photo);
+                if let Some(v) = Self::open((c.id, true), path, &mut self.slots, &mut self.warm, self.tick).and_then(|d| d.at(src_t)) {
+                    let mut own = effects::tuned(&v, &c.cam.tune);
+                    let mask = match c.cam.behind {
+                        Behind::Keep => None,
+                        Behind::Person => self.person.mask(&v),
+                        Behind::Green => Some(effects::green(own.get_or_insert_with(|| v.to_owned()), c.cam.green, c.cam.reach)),
+                    };
+                    let gone = mask.is_some() && !c.cam.soften;
+                    if let Some(m) = mask.as_ref().filter(|_| c.cam.soften) {
+                        let mut far = Yuv::new(v.w, v.h);
+                        blurred(&v, 0.45, &mut far);
+                        effects::soften_room(own.get_or_insert_with(|| v.to_owned()), m, &far);
                     }
-                    let inset = c.layout == Layout::ScreenCam;
-                    if let Some(v) = Self::open((c.id, true), path, &mut self.slots, &mut self.warm, self.tick).and_then(|d| d.at(src_t)) {
-                        let flipped = c.cam.mirror.then(|| mirrored(&v));
-                        let v = flipped.as_ref().map_or(v, |f| f.view());
-                        let cut = (1.0 - 1.0 / c.cam.zoom.max(1.0)) / 2.0;
-                        let place = fitted(v.w as f64, v.h as f64, [cut; 4], area, true);
-                        let to = plain(snap(place.1));
-                        if inset {
-                            let r = r.min(to.h / 2.0).min(to.w / 2.0);
-                            let rim = c.cam.border * to.h;
-                            paint::shadow(&mut out, to, r + rim, c.cam.shadow * to.h * 0.16, 0.55);
-                            if rim > 0.3 {
-                                paint::plate(&mut out, to, r, rim, c.cam.border_color);
-                            }
+                    let v = own.as_ref().map_or(v, |f| f.view());
+                    let flipped = c.cam.mirror.then(|| mirrored(&v));
+                    let v = flipped.as_ref().map_or(v, |f| f.view());
+                    let cut = (1.0 - 1.0 / c.cam.zoom.max(1.0)) / 2.0;
+                    let place = fitted(v.w as f64, v.h as f64, [cut; 4], area, true);
+                    let to = place.1;
+                    let r = r.min(to.h / 2.0).min(to.w / 2.0);
+                    if inset && !gone {
+                        let rim = c.cam.border * to.h;
+                        paint::shadow(&mut out, to, r + rim, c.cam.shadow * to.h * 0.16, 0.55);
+                        if rim > 0.3 {
+                            paint::plate(&mut out, to, r, rim, c.cam.border_color);
                         }
-                        blit(&v, place.0, &mut out, to, r, self.sharp);
+                    }
+                    let under = gone.then(|| out.clone());
+                    blit(&v, place.0, &mut out, to, r, self.sharp);
+                    if let (Some(under), Some(m)) = (under, &mask) {
+                        let q = place.0;
+                        let part = RectF::new(q.x / v.w as f64, q.y / v.h as f64, q.w / v.w as f64, q.h / v.h as f64);
+                        effects::cut_out(&mut out, &under, m, to, part, c.cam.mirror);
                     }
                 }
             }
-            if out.w == 0 {
-                out = Self::backdrop(&p.look, w, h, Default::default(), &mut self.back, &mut self.shaded, &mut self.photo);
-            }
-            let f = [(c.fade_in, t - start), (c.fade_out, start + c.len() - t)].iter().map(|&(d, x)| if d > 0.0 { (x / d).clamp(0.0, 1.0) } else { 1.0 }).fold(1.0, f64::min);
-            if f < 1.0 {
-                darken(&mut out, f);
-            }
-        } else {
-            out = Self::backdrop(&p.look, w, h, Default::default(), &mut self.back, &mut self.shaded, &mut self.photo);
         }
+        if out.w == 0 {
+            out = Self::backdrop(&p.look, t, w, h, Default::default(), &mut self.back, &mut self.shaded, &mut self.photo);
+        }
+        let f = [(c.fade_in, t - start), (c.fade_out, start + c.len() - t)].iter().map(|&(d, x)| if d > 0.0 { (x / d).clamp(0.0, 1.0) } else { 1.0 }).fold(1.0, f64::min);
+        if f < 1.0 {
+            darken(&mut out, f);
+        }
+        out
+    }
 
+    /// Blurs and shapes that belong to a place in the recording.
+    fn pinned(&mut self, p: &Project, t: f64, zoom: (f64, f64, f64), out: &mut Yuv) {
         for o in p.overlays.iter().filter(|o| t >= o.start && t < o.end()) {
-            if let Kind::Blur { x, y, w: bw, h: bh } = o.kind {
-                blur_area(&mut out, zoomed(RectF::new(x * fw, y * fh, bw * fw, bh * fh)));
+            if let Kind::Blur { x, y, w, h } = *o.placed(t) {
+                let (fw, fh) = (out.w as f64, out.h as f64);
+                blur_area(out, RectF::new((x - zoom.1) * zoom.0 * fw, (y - zoom.2) * zoom.0 * fh, w * zoom.0 * fw, h * zoom.0 * fh));
             }
+        }
+        for o in p.overlays.iter().filter(|o| t >= o.start && t < o.end() && matches!(o.kind, Kind::Shape { pinned: true, .. })) {
+            self.shape(o, t, zoom, out);
+        }
+    }
+
+    /// Arrows, boxes and marks.
+    fn shape(&mut self, o: &Overlay, t: f64, zoom: (f64, f64, f64), out: &mut Yuv) {
+        let (fw, fh) = (out.w as f64, out.h as f64);
+        let Kind::Shape { form, x, y, w: sw, h: sh, color, width, fill, n, pinned } = &*o.placed(t) else { return };
+        let grown = if o.start > 0.0 || t > 0.4 { ((t - o.start) / 0.4).clamp(0.0, 1.0) } else { 1.0 };
+        let grown = 1.0 - (1.0 - grown).powi(3);
+        let z = if *pinned { zoom } else { (1.0, 0.0, 0.0) };
+        let at = |x: f64, y: f64| ((x - z.1) * z.0 * fw, (y - z.2) * z.0 * fh);
+        let ((x0, y0), (x1, y1)) = (at(*x, *y), at(x + sw, y + sh));
+        let line = width * fw.min(fh) * z.0;
+        let fade = ((o.end() - t) / 0.25).clamp(0.0, 1.0);
+        paint::shape(out, *form, (x0, y0), (x1, y1), line, *fill, grown, fade, *color);
+        if *form == Form::Step && fade > 0.0 {
+            let r = (x1 - x0).abs().min((y1 - y0).abs()) / 2.0 * grown;
+            let dark = color.iter().zip([3, 6, 1]).map(|(c, k)| *c as u32 * k).sum::<u32>() > 1500;
+            let ink = if dark { [20; 3] } else { [255; 3] };
+            let look = TextLook { shadow: false, ..Default::default() };
+            let px = (r * 1.15).max(4.0) as f32;
+            let s = self.sprite(format!("n{n}{px:.0}{dark}"), |f| Some(f.write(&[(&n.to_string(), ink)], &Style { look: &look, px, max_w: 4000.0, backing: false })));
+            s.draw(out, ((x0 + x1) / 2.0) as i64 - s.w as i64 / 2, ((y0 + y1) / 2.0) as i64 - s.h as i64 / 2, fade as f32);
+        }
+    }
+
+    fn moment(&mut self, p: &Project, t: f64, w: usize, h: usize) -> Yuv {
+        self.tick += 1;
+        let (fw, fh) = (w as f64, h as f64);
+        let zoom = zoom_at(p, t);
+        let mut out = match (joining(p, t), p.clip_at(t).filter(|&(i, s)| t < s + p.clips[i].len())) {
+            (Some((i, k)), Some((now, _))) if p.clips[i].join == Join::Glide => {
+                // Before the cut the old clip is on its way out, after it the new one arrives.
+                let e = Ease::Gentle.at(k);
+                let (other, far) = if now == i { (i - 1, 1.0 - e) } else { (i, e) };
+                self.clip(p, now, t, zoom, Some((other, far)), w, h)
+            }
+            (Some((i, k)), _) => {
+                let a = self.clip(p, i - 1, t, zoom, None, w, h);
+                let b = self.clip(p, i, t, zoom, None, w, h);
+                effects::join(p.clips[i].join, a, b, k)
+            }
+            (_, Some((i, _))) => self.clip(p, i, t, zoom, None, w, h),
+            _ => Self::backdrop(&p.look, t, w, h, Default::default(), &mut self.back, &mut self.shaded, &mut self.photo),
+        };
+        // A leaning picture already carries them.
+        let tilt = tilt_at(p, t);
+        let flat = tilt.0.abs() + tilt.1.abs() <= 0.02;
+        if flat {
+            self.pinned(p, t, zoom, &mut out);
         }
         for o in p.overlays.iter().filter(|o| t >= o.start && t < o.end()) {
             let k = o.ease(t, 0.25) as f32;
-            match &o.kind {
+            match &*o.placed(t) {
                 Kind::Image { path, x, y, w: iw, opacity } => {
                     let pw = (iw * fw) as usize;
                     let s = self.sprite(format!("i{}|{pw}", path.display()), |_| Sprite::image(path, pw));
                     s.draw(&mut out, (x * fw) as i64 - s.w as i64 / 2, (y * fh) as i64 - s.h as i64 / 2, opacity * k);
                 }
-                Kind::Shape { form, x, y, w: sw, h: sh, color, width, fill, n, pinned } => {
-                    let grown = if o.start > 0.0 || t > 0.4 { ((t - o.start) / 0.4).clamp(0.0, 1.0) } else { 1.0 };
-                    let grown = 1.0 - (1.0 - grown).powi(3);
-                    let z = if *pinned { zoom } else { (1.0, 0.0, 0.0) };
-                    let at = |x: f64, y: f64| ((x - z.1) * z.0 * fw, (y - z.2) * z.0 * fh);
-                    let ((x0, y0), (x1, y1)) = (at(*x, *y), at(x + sw, y + sh));
-                    let line = width * fw.min(fh) * z.0;
-                    let fade = ((o.end() - t) / 0.25).clamp(0.0, 1.0);
-                    paint::shape(&mut out, *form, (x0, y0), (x1, y1), line, *fill, grown, fade, *color);
-                    if *form == Form::Step && fade > 0.0 {
-                        let r = (x1 - x0).abs().min((y1 - y0).abs()) / 2.0 * grown;
-                        let dark = color.iter().zip([3, 6, 1]).map(|(c, k)| *c as u32 * k).sum::<u32>() > 1500;
-                        let ink = if dark { [20; 3] } else { [255; 3] };
-                        let look = TextLook { shadow: false, ..Default::default() };
-                        let px = (r * 1.15).max(4.0) as f32;
-                        let s = self.sprite(format!("n{n}{px:.0}{dark}"), |f| Some(f.write(&[(&n.to_string(), ink)], &Style { look: &look, px, max_w: 4000.0, backing: false })));
-                        s.draw(&mut out, ((x0 + x1) / 2.0) as i64 - s.w as i64 / 2, ((y0 + y1) / 2.0) as i64 - s.h as i64 / 2, fade as f32);
-                    }
-                }
+                Kind::Shape { pinned: false, .. } => self.shape(o, t, zoom, &mut out),
                 Kind::Text { text, style, x, y, size, color, backing, look } => {
                     let tag = *style == TextStyle::LowerThird;
                     let px = (size * fw.min(fh)) as f32;
@@ -407,7 +601,14 @@ impl Renderer {
 
     /// The background, with the shadow of the picture at `cast` (place, corner radius, size) on it.
     #[allow(clippy::type_complexity)]
-    fn backdrop(l: &Look, w: usize, h: usize, cast: (RectF, f64, f64), back: &mut Option<(String, Yuv)>, shaded: &mut Option<(String, Option<Yuv>)>, photo: &mut Option<(PathBuf, Option<image::RgbImage>)>) -> Yuv {
+    fn backdrop(l: &Look, t: f64, w: usize, h: usize, cast: (RectF, f64, f64), back: &mut Option<(String, Yuv)>, shaded: &mut Option<(String, Option<Yuv>)>, photo: &mut Option<(PathBuf, Option<image::RgbImage>)>) -> Yuv {
+        if l.kind == Back::Moving {
+            let mut f = effects::drifting(l.colors, t, w, h);
+            if cast.0.w > 0.0 {
+                paint::shadow(&mut f, cast.0, cast.1, cast.2, 0.6);
+            }
+            return f;
+        }
         let key = format!("{:?}{}{:?}{:?}{}|{w}x{h}", l.kind, l.backdrop, l.colors, l.picture, l.blur);
         if back.as_ref().is_none_or(|b| b.0 != key) {
             let pic = l.picture.as_ref().filter(|_| l.kind == Back::Picture).and_then(|f| picture(f, l.blur, w, h, photo));
@@ -516,8 +717,9 @@ fn mirrored(v: &View) -> Yuv {
 }
 
 /// The pointer with its click and highlight effects. `at` maps the recording to the canvas.
+/// Someone's own pointer picture is left to the caller: returns its place, height and strength.
 #[allow(clippy::too_many_arguments)]
-fn draw_pointer(p: &Project, track: &mouse::Track, t: f64, speed: f64, out: &mut Yuv, area: RectF, zoom: f64, at: &dyn Fn([f64; 2]) -> (f64, f64)) {
+fn draw_pointer(p: &Project, track: &mouse::Track, t: f64, speed: f64, out: &mut Yuv, area: RectF, zoom: f64, own: bool, at: &dyn Fn([f64; 2]) -> (f64, f64)) -> Option<(f64, f64, f64, f64)> {
     let s = &p.pointer;
     let m = track.at(t, s.smooth);
     let inside = m.iter().all(|v| (0.0..=1.0).contains(v));
@@ -541,8 +743,18 @@ fn draw_pointer(p: &Project, track: &mouse::Track, t: f64, speed: f64, out: &mut
     if s.show && inside {
         // The pointer dips a little with the button, like a finger on glass.
         let press = if track.down(t) { 0.86 } else { 1.0 };
-        paint::pointer(out, track.shape(t), x, y, unit * s.size * press, awake);
+        let shape = track.shape(t);
+        let size = unit * s.size * press;
+        if own && shape == crate::capture::Shape::Arrow {
+            return Some((x, y, size * 1.2, awake));
+        }
+        if s.arrow == Arrow::Dot && shape != crate::capture::Shape::Hidden {
+            paint::dot(out, x, y, size * 0.36, awake, s.color);
+        } else {
+            paint::pointer(out, shape, x, y, size, awake, s.arrow == Arrow::Light);
+        }
     }
+    None
 }
 
 /// Where each text was last drawn, as fractions of the picture, so the editor can frame it exactly.
@@ -604,5 +816,29 @@ fn blur_area(f: &mut Yuv, r: RectF) {
                 p[y * w + x] = (a * (1.0 - ty) + b * ty).round() as u8;
             }
         }
+    }
+}
+
+/// Between places in a recording (0..1) and places on the unzoomed canvas (0..1).
+pub struct Map {
+    f: (RectF, RectF),
+    size: (f64, f64),
+    ratio: f64,
+}
+impl Map {
+    pub fn new(p: &Project, c: &Clip) -> Option<Map> {
+        let m = p.media(c.media)?;
+        let ratio = p.aspect.ratio();
+        let (area, fill, _) = spots(p, c, m, ratio, 1.0, 1.0).0?;
+        let size = (m.size.0 as f64, m.size.1 as f64);
+        Some(Map { f: fitted(size.0, size.1, c.crop, area, fill), size, ratio })
+    }
+    pub fn to(&self, x: f64, y: f64) -> (f64, f64) {
+        let (s, t) = self.f;
+        ((t.x + (x * self.size.0 - s.x) / s.w * t.w) / self.ratio, t.y + (y * self.size.1 - s.y) / s.h * t.h)
+    }
+    pub fn back(&self, x: f64, y: f64) -> (f64, f64) {
+        let (s, t) = self.f;
+        ((s.x + (x * self.ratio - t.x) / t.w * s.w) / self.size.0, (s.y + (y - t.y) / t.h * s.h) / self.size.1)
     }
 }

@@ -138,6 +138,7 @@ pub struct App {
     jobs: Vec<Job>,
     toast: Option<(String, bool, Instant)>,
     export: Option<export_view::Dialog>,
+    copied: Option<edit_view::Copied>,
     /// Font names on this computer; filled in the background.
     fonts: Arc<Mutex<Vec<String>>>,
     remote: Receiver<Remote>,
@@ -221,6 +222,7 @@ impl App {
             jobs: vec![],
             toast: None,
             export: None,
+            copied: None,
             fonts: { let f: Arc<Mutex<Vec<String>>> = Default::default(); let g = f.clone(); std::thread::spawn(move || { let v = crate::text::Fonts::families(); *g.lock().unwrap() = v; }); f },
             remote,
             _keys: keys,
@@ -528,7 +530,7 @@ impl App {
                         // A picture on top of a video: a logo or an illustration.
                         let (start, oid) = (d.player.time().min((d.p.main_len() - 0.5).max(0.0)), d.p.id());
                         let kind = Kind::Image { path: m.video.unwrap(), x: 0.5, y: 0.5, w: 0.4, opacity: 1.0 };
-                        d.p.overlays.push(Overlay { id: oid, start, dur: 5f64.min(d.p.main_len() - start).max(0.5), kind });
+                        d.p.overlays.push(Overlay::new(oid, start, 5f64.min(d.p.main_len() - start).max(0.5), kind));
                         d.sel = Sel::Overlay(oid);
                         return;
                     }
@@ -537,7 +539,7 @@ impl App {
                         let start = if d.p.overlays.iter().any(|o| o.lane() == 3) { d.player.time() } else { 0.0 };
                         let oid = d.p.id();
                         let kind = Kind::Audio { media: id, src_in: 0.0, volume: 0.35, fade_in: 0.5, fade_out: 2.0, duck: true };
-                        d.p.overlays.push(Overlay { id: oid, start, dur, kind });
+                        d.p.overlays.push(Overlay::new(oid, start, dur, kind));
                         d.sel = Sel::Overlay(oid);
                     } else {
                         let c = d.p.add_clip(id, usize::MAX);
@@ -729,6 +731,7 @@ impl App {
             if hit(Modifiers::COMMAND, Key::E) {
                 self.open_export();
             }
+            self.clipboard();
             self.edit_keys();
         }
     }

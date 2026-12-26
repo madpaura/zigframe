@@ -5,7 +5,7 @@ use crate::project::Form;
 use crate::scale::RectF;
 use rayon::prelude::*;
 
-fn yuv(c: [u8; 3]) -> [f32; 3] {
+pub fn yuv(c: [u8; 3]) -> [f32; 3] {
     let [r, g, b] = c.map(|v| v as f32);
     [16.0 + 0.18259 * r + 0.61423 * g + 0.06201 * b, 128.0 - 0.10064 * r - 0.33857 * g + 0.43922 * b, 128.0 + 0.43922 * r - 0.39894 * g - 0.04027 * b]
 }
@@ -94,17 +94,20 @@ pub fn shadow(d: &mut Yuv, r: RectF, rad: f64, size: f64, strength: f64) {
     };
     // Skip the middle, which the picture covers anyway.
     let hole = (rad.min(r.w / 2.0).min(r.h / 2.0) * 0.3).ceil() + 2.0;
-    let inner = grow(r, -hole);
+    around(d, all, grow(r, -hole), [0; 3], cover);
+}
+/// Paints `all` but leaves out `inner`, where something else goes on top.
+pub fn around(d: &mut Yuv, all: RectF, inner: RectF, color: [u8; 3], cover: impl Fn(f32, f32) -> f32 + Sync) {
     let (b, right) = (all.y + all.h, all.x + all.w);
     let even = |v: f64| (v / 2.0).floor() * 2.0;
     let (top, low, left, far) = (even(inner.y), even(inner.y + inner.h), even(inner.x), even(inner.x + inner.w));
     if low <= top || far <= left {
-        return paint(d, all, [0; 3], cover);
+        return paint(d, all, color, cover);
     }
     // Bands meet exactly, or a seam would be painted twice.
     let mut band = |x0: f64, y0: f64, x1: f64, y1: f64| {
         if x1 > x0 && y1 > y0 {
-            paint(d, RectF::new(x0, y0, x1 - x0 - 2.0, y1 - y0 - 2.0), [0; 3], cover);
+            paint(d, RectF::new(x0, y0, x1 - x0 - 2.0, y1 - y0 - 2.0), color, &cover);
         }
     };
     let (x0, y0, x1, y1) = (even(all.x), even(all.y), even(right) + 2.0, even(b) + 2.0);
@@ -315,8 +318,17 @@ fn outline(shape: Shape, x: f32, y: f32) -> f32 {
     }
 }
 
+/// A plain round pointer.
+pub fn dot(d: &mut Yuv, x: f64, y: f64, r: f64, alpha: f64, color: [u8; 3]) {
+    let a = alpha as f32;
+    let bb = RectF::new(x - r * 1.6, y - r * 1.6, 3.2 * r, 3.3 * r);
+    let far = |px: f32, py: f32| ((px - x as f32).powi(2) + (py - y as f32).powi(2)).sqrt();
+    paint(d, bb, [0; 3], |px, py| { let k = (1.5 - far(px, py - 0.08 * r as f32) / r as f32).clamp(0.0, 1.0); k * k * 0.7 * a });
+    paint(d, bb, [255; 3], |px, py| (r as f32 + 0.5 - far(px, py)).clamp(0.0, 1.0) * a);
+    paint(d, bb, color, |px, py| (r as f32 * 0.8 + 0.5 - far(px, py)).clamp(0.0, 1.0) * a);
+}
 /// `size` is the pointer's height in pixels.
-pub fn pointer(d: &mut Yuv, shape: Shape, x: f64, y: f64, size: f64, alpha: f64) {
+pub fn pointer(d: &mut Yuv, shape: Shape, x: f64, y: f64, size: f64, alpha: f64, light: bool) {
     if shape == Shape::Hidden || alpha <= 0.0 {
         return;
     }
@@ -332,7 +344,7 @@ pub fn pointer(d: &mut Yuv, shape: Shape, x: f64, y: f64, size: f64, alpha: f64)
         k * k * 0.35 * a
     });
     // The hand is white with a dark edge, the others dark with a white edge.
-    let (edge, body) = if shape == Shape::Hand { ([25; 3], [255; 3]) } else { ([255; 3], [12; 3]) };
+    let (edge, body) = if light || shape == Shape::Hand { ([25; 3], [255; 3]) } else { ([255; 3], [12; 3]) };
     paint(d, bb, edge, |px, py| (0.5 - (dist(px, py) - rim) * s).clamp(0.0, 1.0) * a);
     paint(d, bb, body, |px, py| (0.5 - dist(px, py) * s).clamp(0.0, 1.0) * a);
 }

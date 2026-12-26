@@ -72,6 +72,41 @@ pub enum Shape {
     Rounded,
     Square,
 }
+/// What happens to the room behind the person on camera.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Default)]
+pub enum Behind {
+    #[default]
+    Keep,
+    /// The person is recognised.
+    Person,
+    /// A plain coloured wall is recognised.
+    Green,
+}
+/// Colour correction. Zero is untouched, the ends are -1 and 1.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct Tune {
+    pub light: f64,
+    pub contrast: f64,
+    pub colour: f64,
+    pub warmth: f64,
+}
+/// How a clip takes over from the one before it.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Default)]
+pub enum Join {
+    #[default]
+    Cut,
+    Dissolve,
+    Slide,
+    Wipe,
+    Zoom,
+    Flash,
+    /// The screen and the camera move from their old places to the new ones.
+    Glide,
+}
+/// Speed of a clip that shows a single frozen frame: slow enough to stand still, and the usual sums still work.
+pub const FROZEN: f64 = 1e-4;
+
 /// How the camera picture is dressed when it sits on top of the screen.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -88,10 +123,17 @@ pub struct CamStyle {
     pub zoom: f64,
     /// Step aside while the screen is zoomed in.
     pub shrink: bool,
+    pub behind: Behind,
+    /// The colour of the wall for `Behind::Green`, and how far from it still counts as wall.
+    pub green: [u8; 3],
+    pub reach: f64,
+    /// Blur the room instead of taking it away.
+    pub soften: bool,
+    pub tune: Tune,
 }
 impl Default for CamStyle {
     fn default() -> Self {
-        CamStyle { ratio: 4.0 / 3.0, round: 0.12, border: 0.0, border_color: [255; 3], shadow: 0.0, mirror: false, zoom: 1.0, shrink: false }
+        CamStyle { ratio: 4.0 / 3.0, round: 0.12, border: 0.0, border_color: [255; 3], shadow: 0.0, mirror: false, zoom: 1.0, shrink: false, behind: Behind::Keep, green: [0, 200, 60], reach: 0.35, soften: false, tune: Tune::default() }
     }
 }
 
@@ -116,15 +158,55 @@ pub struct Clip {
     pub cam: CamStyle,
     pub fade_in: f64,
     pub fade_out: f64,
+    /// Speed at the end when it changes along the way, or 0.
+    pub ramp: f64,
+    pub join: Join,
+    pub join_len: f64,
+    pub tune: Tune,
 }
 impl Default for Clip {
     fn default() -> Self {
-        Clip { id: 0, media: 0, src_in: 0.0, src_out: 0.0, speed: 1.0, volume: 1.0, muted: false, layout: Layout::ScreenCam, fill: false, crop: [0.0; 4], cam_pos: (0.89, 0.81), cam_size: 0.3, cam_shape: Shape::Circle, cam: CamStyle::default(), fade_in: 0.0, fade_out: 0.0 }
+        Clip { id: 0, media: 0, src_in: 0.0, src_out: 0.0, speed: 1.0, volume: 1.0, muted: false, layout: Layout::ScreenCam, fill: false, crop: [0.0; 4], cam_pos: (0.89, 0.81), cam_size: 0.3, cam_shape: Shape::Circle, cam: CamStyle::default(), fade_in: 0.0, fade_out: 0.0, ramp: 0.0, join: Join::Cut, join_len: 0.6, tune: Tune::default() }
     }
 }
 impl Clip {
     pub fn len(&self) -> f64 {
-        (self.src_out - self.src_in) / self.speed
+        (self.src_out - self.src_in) / self.pace()
+    }
+    /// Average speed.
+    pub fn pace(&self) -> f64 {
+        if self.ramp > 0.0 { (self.speed + self.ramp) / 2.0 } else { self.speed }
+    }
+    /// Speed `t` seconds into the clip.
+    pub fn rate(&self, t: f64) -> f64 {
+        if self.ramp > 0.0 { self.speed + (self.ramp - self.speed) * (t / self.len()).clamp(0.0, 1.0) } else { self.speed }
+    }
+    /// Seconds of the recording that have gone by `t` seconds into the clip. Also right before and after the clip.
+    pub fn gone(&self, t: f64) -> f64 {
+        let l = self.len();
+        if self.ramp <= 0.0 || t <= 0.0 {
+            t * self.speed
+        } else if t > l {
+            self.src_out - self.src_in + (t - l) * self.ramp
+        } else {
+            self.speed * t + (self.ramp - self.speed) * t * t / (2.0 * l)
+        }
+    }
+    /// Place in the recording `t` seconds into the clip.
+    pub fn src(&self, t: f64) -> f64 {
+        self.src_in + self.gone(t)
+    }
+    /// The other way round: when a moment of the recording is shown.
+    pub fn when(&self, src: f64) -> f64 {
+        let x = src - self.src_in;
+        let k = (self.ramp - self.speed) / (2.0 * self.len());
+        if self.ramp <= 0.0 || k.abs() < 1e-9 {
+            return x / self.speed;
+        }
+        ((self.speed * self.speed + 4.0 * k * x).max(0.0).sqrt() - self.speed) / (2.0 * k)
+    }
+    pub fn frozen(&self) -> bool {
+        self.speed <= FROZEN * 1.01
     }
 }
 
@@ -221,6 +303,37 @@ impl Default for Captions {
     }
 }
 
+/// How a zoom moves in and out.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Default)]
+pub enum Ease {
+    #[default]
+    Smooth,
+    Quick,
+    Gentle,
+    Even,
+    Spring,
+}
+impl Ease {
+    /// Seconds a move takes.
+    fn time(self) -> f64 {
+        match self {
+            Ease::Smooth | Ease::Even => 0.6,
+            Ease::Quick => 0.35,
+            Ease::Gentle => 1.3,
+            Ease::Spring => 0.9,
+        }
+    }
+    pub fn at(self, k: f64) -> f64 {
+        match self {
+            Ease::Smooth => k * k * (3.0 - 2.0 * k),
+            Ease::Quick => 1.0 - (1.0 - k).powi(4),
+            Ease::Gentle => k * k * k * (k * (6.0 * k - 15.0) + 10.0),
+            Ease::Even => k,
+            Ease::Spring => 1.0 - (-6.0 * k).exp() * (8.0 * k).cos() * (1.0 - k),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Kind {
     Text { text: String, style: TextStyle, x: f64, y: f64, size: f64, color: [u8; 3], backing: bool, #[serde(default)] look: TextLook },
@@ -248,9 +361,26 @@ pub enum Kind {
         /// Move with the mouse instead of looking at x, y.
         #[serde(default)]
         follow: bool,
+        #[serde(default)]
+        ease: Ease,
+        /// Leans the picture sideways and backwards, in degrees.
+        #[serde(default)]
+        tilt: (f64, f64),
     },
     Blur { x: f64, y: f64, w: f64, h: f64 },
     Audio { media: Id, src_in: f64, volume: f32, fade_in: f64, fade_out: f64, duck: bool },
+}
+impl Kind {
+    pub fn zoom(scale: f64, follow: bool) -> Kind {
+        Kind::Zoom { x: 0.5, y: 0.5, scale, follow, ease: Ease::Smooth, tilt: (0.0, 0.0) }
+    }
+    /// Where it is, for everything that can move.
+    pub fn place(&mut self) -> Option<(&mut f64, &mut f64)> {
+        match self {
+            Kind::Text { x, y, .. } | Kind::Shape { x, y, .. } | Kind::Image { x, y, .. } | Kind::Blur { x, y, .. } => Some((x, y)),
+            _ => None,
+        }
+    }
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Overlay {
@@ -258,10 +388,59 @@ pub struct Overlay {
     pub start: f64,
     pub dur: f64,
     pub kind: Kind,
+    /// Stops along the way, for things that move: seconds after the start, x, y.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub path: Vec<[f64; 3]>,
 }
 impl Overlay {
+    pub fn new(id: Id, start: f64, dur: f64, kind: Kind) -> Overlay {
+        Overlay { id, start, dur, kind, path: vec![] }
+    }
     pub fn end(&self) -> f64 {
         self.start + self.dur
+    }
+    /// The kind with its place at time t, for things that move.
+    pub fn placed(&self, t: f64) -> std::borrow::Cow<'_, Kind> {
+        if self.path.is_empty() {
+            return std::borrow::Cow::Borrowed(&self.kind);
+        }
+        let mut k = self.kind.clone();
+        if let Some((x, y)) = k.place() {
+            (*x, *y) = self.stop(t - self.start);
+        }
+        std::borrow::Cow::Owned(k)
+    }
+    fn stop(&self, t: f64) -> (f64, f64) {
+        let v = &self.path;
+        let i = v.partition_point(|s| s[0] <= t);
+        let (a, b) = (v[i.max(1) - 1], v[i.min(v.len() - 1)]);
+        let k = if b[0] > a[0] { ((t - a[0]) / (b[0] - a[0])).clamp(0.0, 1.0) } else { 0.0 };
+        // Close stops come from tracking and are followed exactly; far ones are a move that starts and ends softly.
+        let k = if b[0] - a[0] > 0.3 { k * k * (3.0 - 2.0 * k) } else { k };
+        (a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k)
+    }
+    /// Moves it to x, y; something that travels gets a stop at time t.
+    pub fn put(&mut self, t: f64, to: (f64, f64)) {
+        if !self.path.is_empty() {
+            let t = (t - self.start).clamp(0.0, self.dur);
+            self.path.retain(|s| (s[0] - t).abs() > 0.05);
+            self.path.push([t, to.0, to.1]);
+            self.path.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        }
+        if let Some((x, y)) = self.kind.place() {
+            (*x, *y) = to;
+        }
+    }
+    /// The start moved while everything else stays where it is.
+    pub fn shift_path(&mut self, by: f64) {
+        self.path.iter_mut().for_each(|s| s[0] -= by);
+    }
+    /// How far a zoom has got, 0 to 1.
+    pub fn moved(&self, t: f64) -> f64 {
+        let Kind::Zoom { ease, .. } = self.kind else { return 0.0 };
+        let r = ease.time().min(self.dur / 2.0).max(1e-6);
+        let (a, b) = ((t - self.start) / r, (self.end() - t) / r);
+        if a <= b { ease.at(a.clamp(0.0, 1.0)) } else { let b = b.clamp(0.0, 1.0); if ease == Ease::Quick || ease == Ease::Spring { 1.0 - ease.at(1.0 - b) } else { ease.at(b) } }
     }
     pub fn lane(&self) -> usize {
         match self.kind {
@@ -293,6 +472,18 @@ pub enum Back {
     Picture,
     /// The recording itself, enlarged and out of focus.
     Screen,
+    /// Slowly drifting colours.
+    Moving,
+}
+/// A device or window drawn around the screen.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Default)]
+pub enum Frame {
+    #[default]
+    None,
+    Window,
+    Browser,
+    Laptop,
+    Phone,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -308,10 +499,15 @@ pub struct Look {
     pub backdrop: usize,
     pub padding: f64,
     pub radius: f64,
+    pub frame: Frame,
+    pub frame_light: bool,
+    /// What the browser frame shows as its address.
+    pub address: String,
+    pub motion_blur: bool,
 }
 impl Default for Look {
     fn default() -> Self {
-        Look { kind: Back::Preset, colors: [[40, 44, 60], [90, 70, 140]], picture: None, blur: 0.0, shadow: 0.0, backdrop: 0, padding: 0.0, radius: 0.0 }
+        Look { kind: Back::Preset, colors: [[40, 44, 60], [90, 70, 140]], picture: None, blur: 0.0, shadow: 0.0, backdrop: 0, padding: 0.0, radius: 0.0, frame: Frame::None, frame_light: false, address: String::new(), motion_blur: false }
     }
 }
 /// Diagonal gradients, from top left to bottom right.
@@ -340,6 +536,14 @@ pub enum Highlight {
     Glow,
     Spotlight,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Default)]
+pub enum Arrow {
+    #[default]
+    Dark,
+    Light,
+    Dot,
+    Picture,
+}
 /// How the recorded pointer is drawn.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -351,10 +555,16 @@ pub struct Pointer {
     pub highlight: Highlight,
     pub color: [u8; 3],
     pub hide_idle: bool,
+    pub arrow: Arrow,
+    /// For `Arrow::Picture`. Its tip is at `tip`, as fractions of the picture.
+    pub picture: Option<PathBuf>,
+    pub tip: (f64, f64),
+    /// Loudness of the click sound.
+    pub sound: f32,
 }
 impl Default for Pointer {
     fn default() -> Self {
-        Pointer { show: true, size: 1.5, smooth: 0.5, click: Click::Ring, highlight: Highlight::None, color: [255, 196, 0], hide_idle: false }
+        Pointer { show: true, size: 1.5, smooth: 0.5, click: Click::Ring, highlight: Highlight::None, color: [255, 196, 0], hide_idle: false, arrow: Arrow::Dark, picture: None, tip: (0.0, 0.0), sound: 0.0 }
     }
 }
 
@@ -464,6 +674,9 @@ impl Project {
                 return true;
             }
             let (s, e) = (map(o.start), map(o.end()));
+            // Stops keep their moment on the timeline.
+            let from = o.start;
+            o.path.iter_mut().for_each(|p| p[0] = map(from + p[0]) - s);
             let keep = e - s > MIN_LEN || e - s >= o.dur - 1e-9;
             (o.start, o.dur) = (s, e - s);
             keep
@@ -482,14 +695,31 @@ impl Project {
             return false;
         }
         let mut b = c.clone();
+        let (cut, rate) = (c.src(t - s), c.rate(t - s));
         b.id = self.id();
-        let cut = self.clips[i].src_in + (t - s) * self.clips[i].speed;
         b.src_in = cut;
+        b.speed = rate;
         b.fade_in = 0.0;
+        b.join = Join::Cut;
+        if self.clips[i].ramp > 0.0 {
+            self.clips[i].ramp = rate;
+        }
         self.clips[i].src_out = cut;
         self.clips[i].fade_out = 0.0;
         self.clips.insert(i + 1, b);
         true
+    }
+    /// Holds the frame at t for `len` seconds.
+    pub fn freeze(&mut self, t: f64, len: f64) -> Option<Id> {
+        let (i, s) = self.clip_at(t)?;
+        let at = self.clips[i].src(t - s).min(self.clips[i].src_out - 1e-3);
+        let i = if self.split(t) { i + 1 } else if t - s < MIN_LEN { i } else { i + 1 };
+        let near = self.clips.get(i).or(self.clips.get(i.max(1) - 1))?.clone();
+        let id = self.id();
+        self.clips.insert(i, Clip { id, src_in: at, src_out: at + len * FROZEN, speed: FROZEN, ramp: 0.0, muted: true, fade_in: 0.0, fade_out: 0.0, join: Join::Cut, ..near });
+        let t = self.clip_start(i);
+        self.open_gap(t, len);
+        Some(id)
     }
     /// Ripple-delete a timeline range from the main track.
     pub fn cut(&mut self, a: f64, b: f64) {
@@ -501,12 +731,13 @@ impl Project {
         let mut s = 0.0;
         for c in std::mem::take(&mut self.clips) {
             let e = s + c.len();
-            let at = |t: f64| c.src_in + (t - s) * c.speed;
+            let at = |t: f64| c.src(t - s);
+            let turn = |t: f64| if c.ramp > 0.0 { c.rate(t - s) } else { 0.0 };
             if e <= a + 1e-9 || s >= b - 1e-9 {
                 out.push(c.clone());
             } else {
-                let head = (a - s > MIN_LEN).then(|| Clip { src_out: at(a), fade_out: 0.0, ..c.clone() });
-                let tail = (e - b > MIN_LEN).then(|| Clip { src_in: at(b), fade_in: 0.0, ..c.clone() });
+                let head = (a - s > MIN_LEN).then(|| Clip { src_out: at(a), ramp: turn(a), fade_out: 0.0, ..c.clone() });
+                let tail = (e - b > MIN_LEN).then(|| Clip { src_in: at(b), speed: c.rate(b - s), fade_in: 0.0, join: Join::Cut, ..c.clone() });
                 let both = head.is_some() && tail.is_some();
                 out.extend(head);
                 if let Some(mut t) = tail {
@@ -544,7 +775,7 @@ impl Project {
         for (i, (start, c)) in self.starts().enumerate() {
             let Some(m) = self.media(c.media).and_then(|m| m.mouse.as_ref()).and_then(|f| crate::mouse::get(f)).filter(|_| range.contains(&i)) else { continue };
             let seen = |p: [f32; 2]| p.iter().all(|v| (0.0..=1.0).contains(v));
-            v.extend(m.clicks.iter().filter(|k| k.0 >= c.src_in && k.0 < c.src_out && seen(k.1)).map(|k| start + (k.0 - c.src_in) / c.speed));
+            v.extend(m.clicks.iter().filter(|k| k.0 >= c.src_in && k.0 < c.src_out && seen(k.1)).map(|k| start + c.when(k.0)));
         }
         v
     }
@@ -569,7 +800,7 @@ impl Project {
         self.overlays.retain(|o| !matches!(o.kind, Kind::Zoom { follow: true, .. }) || o.start >= to || o.end() <= from);
         for &(a, b) in &spans {
             let id = self.id();
-            self.overlays.push(Overlay { id, start: a, dur: (b - a).max(0.5), kind: Kind::Zoom { x: 0.5, y: 0.5, scale, follow: true } });
+            self.overlays.push(Overlay::new(id, a, (b - a).max(0.5), Kind::zoom(scale, true)));
         }
         spans.len()
     }
@@ -642,6 +873,9 @@ impl Project {
                 f(path);
             }
         }
+        if let Some(p) = &mut self.pointer.picture {
+            f(p);
+        }
     }
     /// Files next to the project are stored relative, so a project folder can be moved.
     pub fn save(&self, file: &Path) -> Res<()> {
@@ -690,7 +924,7 @@ mod tests {
     }
     fn zoom(p: &mut Project, start: f64, dur: f64) {
         let id = p.id();
-        p.overlays.push(Overlay { id, start, dur, kind: Kind::Zoom { x: 0.5, y: 0.5, scale: 2.0, follow: false } });
+        p.overlays.push(Overlay::new(id, start, dur, Kind::zoom(2.0, false)));
     }
     #[test]
     fn split_and_ripple() {

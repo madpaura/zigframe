@@ -15,6 +15,13 @@ enum Grab {
     Size,
 }
 
+/// Something copied, with the recording it needs, so it can go into another project too.
+#[derive(Clone)]
+pub enum Copied {
+    Clip(Clip, Media),
+    Overlay(Overlay, Option<Media>),
+}
+
 /// The "remove pauses" panel.
 pub struct Pauses {
     sensitivity: f32,
@@ -32,8 +39,8 @@ fn find_pauses(p: &Project, s: &Pauses) -> Vec<(f64, f64)> {
         let Some(w) = p.media(c.media).and_then(|m| m.mic_clean.as_ref().or(m.mic.as_ref()).or(m.system.as_ref())).and_then(|f| wave::get(f)) else { continue };
         let pk = w.peaks();
         let (a, b) = (((c.src_in * PPS as f64) as usize).min(pk.len()), ((c.src_out * PPS as f64) as usize).min(pk.len()));
-        for (x, y) in wave::pauses(&pk[a..b], s.sensitivity, s.min_len * c.speed, s.keep * c.speed) {
-            out.push((start + x / c.speed, start + y / c.speed));
+        for (x, y) in wave::pauses(&pk[a..b], s.sensitivity, s.min_len * c.pace(), s.keep * c.pace()) {
+            out.push((start + c.when(c.src_in + x), start + c.when(c.src_in + y)));
         }
     }
     out
@@ -87,7 +94,7 @@ impl App {
         let start = d.player.time().min((len - 0.5).max(0.0));
         let dur = dur.min((len - start).max(0.5));
         let id = d.p.id();
-        d.p.overlays.push(Overlay { id, start, dur, kind });
+        d.p.overlays.push(Overlay::new(id, start, dur, kind));
         d.sel = Sel::Overlay(id);
         // Titles and pictures fade in, so step past that or the new item looks missing.
         if !d.player.playing() && start + dur > d.player.time() + FADE {
@@ -104,6 +111,7 @@ impl App {
                 let mut b = d.p.overlays[i].clone();
                 let cut = t - b.start;
                 (b.id, b.start, b.dur) = (new, t, b.dur - cut);
+                b.shift_path(cut);
                 if let Kind::Audio { src_in, .. } = &mut b.kind {
                     *src_in += cut;
                 }
@@ -151,6 +159,77 @@ impl App {
             d.player.seek(s);
         } else {
             d.p.cut(t, e);
+        }
+    }
+
+    fn copy(&mut self) -> bool {
+        let Some(d) = &self.doc else { return false };
+        self.copied = match d.sel {
+            Sel::Clip(id) => d.p.clips.iter().find(|c| c.id == id).and_then(|c| Some(Copied::Clip(c.clone(), d.p.media(c.media)?.clone()))),
+            Sel::Overlay(id) => d.p.overlays.iter().find(|o| o.id == id).map(|o| {
+                let m = if let Kind::Audio { media, .. } = o.kind { d.p.media(media).cloned() } else { None };
+                Copied::Overlay(o.clone(), m)
+            }),
+            Sel::None => return false,
+        };
+        // Something has to be on the computer's clipboard, or Ctrl+V does not reach the app.
+        self.ctx.copy_text("Zipreel".into());
+        self.copied.is_some()
+    }
+    fn paste(&mut self) {
+        let (Some(what), Some(d)) = (self.copied.clone(), &mut self.doc) else { return };
+        let t = d.player.time();
+        // The recording may not be in this project yet.
+        let known = |p: &mut Project, m: Media| match p.media.iter().find(|x| x.video == m.video && x.mic == m.mic && x.system == m.system) {
+            Some(x) => x.id,
+            None => {
+                let id = p.id();
+                p.media.push(Media { id, ..m });
+                id
+            }
+        };
+        match what {
+            Copied::Clip(mut c, m) => {
+                c.media = known(&mut d.p, m);
+                c.id = d.p.id();
+                // After the clip under the playhead.
+                let at = d.p.clip_at(t).map_or(0, |(i, s)| if t - s < d.p.clips[i].len() / 2.0 && t - s < 0.05 { i } else { i + 1 });
+                let (start, len, id) = (d.p.clip_start(at), c.len(), c.id);
+                d.p.clips.insert(at, c);
+                d.p.open_gap(start, len);
+                d.sel = Sel::Clip(id);
+                d.player.seek(start);
+            }
+            Copied::Overlay(mut o, m) => {
+                if let (Some(m), Kind::Audio { media, .. }) = (m, &mut o.kind) {
+                    *media = known(&mut d.p, m);
+                }
+                o.id = d.p.id();
+                o.start = t.min((d.p.main_len() - 0.5).max(0.0));
+                d.sel = Sel::Overlay(o.id);
+                d.p.overlays.push(o);
+            }
+        }
+    }
+    /// Ctrl+C, X, V and D.
+    pub(super) fn clipboard(&mut self) {
+        let has = |f: fn(&egui::Event) -> bool| self.ctx.input(|i| i.events.iter().any(f));
+        let (c, x, v) = (has(|e| matches!(e, egui::Event::Copy)), has(|e| matches!(e, egui::Event::Cut)), has(|e| matches!(e, egui::Event::Paste(_))));
+        let twice = self.ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::D));
+        if (c || x || twice) && self.copy() && x {
+            self.delete();
+        }
+        if v || twice {
+            self.paste();
+        }
+    }
+    fn freeze(&mut self) {
+        let Some(d) = &mut self.doc else { return };
+        if let Some(id) = d.p.freeze(d.player.time(), 2.0) {
+            d.sel = Sel::Clip(id);
+            let i = d.p.clips.iter().position(|c| c.id == id).unwrap_or(0);
+            let t = d.p.clip_start(i);
+            d.player.seek(t);
         }
     }
 
@@ -238,6 +317,7 @@ impl App {
             b(ui, redo, "Redo", "Ctrl+Shift+Z", "redo");
             ui.separator();
             b(ui, len > 0.0, "Split", "Cut at the playhead (S). Q and W trim before and after it.", "split");
+            b(ui, len > 0.0, "Freeze", "Hold the picture at the playhead for two seconds", "freeze");
             b(ui, true, "Delete", "Remove the selection and close the gap (Del)", "del");
             b(ui, len > 0.0, "Remove pauses", "Find silent stretches and cut them all at once", "pauses");
             ui.separator();
@@ -268,6 +348,7 @@ impl App {
             "redo" => self.doc.iter_mut().for_each(|d| d.step(false)),
             "split" => self.split(),
             "del" => self.delete(),
+            "freeze" => self.freeze(),
             "pauses" => {
                 if let Some(d) = &mut self.doc {
                     d.sel = Sel::None;
@@ -276,7 +357,7 @@ impl App {
             }
             "text" => self.add_overlay(4.0, Kind::Text { text: "Your title".into(), style: TextStyle::Title, x: 0.5, y: 0.5, size: 0.1, color: [255; 3], backing: false, look: TextLook::default() }),
             "shape" => self.add_overlay(3.0, Kind::Shape { form: Form::Arrow, x: 0.3, y: 0.65, w: 0.15, h: -0.15, color: [255, 64, 64], width: 0.012, fill: false, n: 1, pinned: true }),
-            "zoom" => self.add_overlay(4.0, Kind::Zoom { x: 0.5, y: 0.5, scale: 1.8, follow: false }),
+            "zoom" => self.add_overlay(4.0, Kind::zoom(1.8, false)),
             "blur" => self.add_overlay(4.0, Kind::Blur { x: 0.35, y: 0.4, w: 0.3, h: 0.12 }),
             "mark" => self.add_marker(),
             "mouse" | "words" => {
@@ -323,7 +404,7 @@ impl App {
         match d.sel {
             Sel::Overlay(id) => {
                 if let Some(o) = d.p.overlays.iter().find(|o| o.id == id && now >= o.start - 1e-6 && now < o.end()) {
-                    match &o.kind {
+                    match &*o.placed(now) {
                         Kind::Text { .. } => {
                             if let Some((_, [x, y, w, h])) = crate::render::DRAWN.lock().unwrap().iter().find(|d| d.0 == id) {
                                 boxed = Some((Rect::from_min_size(at(*x, *y), vec2(*w as f32 * pic.width(), *h as f32 * pic.height())), false));
@@ -385,7 +466,8 @@ impl App {
             match d.sel {
                 Sel::Overlay(id) => {
                     if let (Some(o), Some(n)) = (g.origin.overlays.iter().find(|o| o.id == id), d.p.overlays.iter_mut().find(|o| o.id == id)) {
-                        match (&o.kind, &mut n.kind) {
+                        let kind = o.placed(now);
+                        match (&*kind, &mut n.kind) {
                             (Kind::Text { x: ox, y: oy, .. }, Kind::Text { x, y, .. }) => (*x, *y) = (unit(ox + dx), unit(oy + dy)),
                             (Kind::Image { x: ox, y: oy, w: ow, .. }, Kind::Image { x, y, w, .. }) => {
                                 if size { *w = (ow + dx * 2.0).clamp(0.02, 1.0) } else { (*x, *y) = (unit(ox + dx), unit(oy + dy)) }
@@ -408,6 +490,10 @@ impl App {
                             }
                             (Kind::Zoom { x: ox, y: oy, .. }, Kind::Zoom { x, y, .. }) => (*x, *y) = ((ox + zx).clamp(0.0, 1.0), (oy + zy).clamp(0.0, 1.0)),
                             _ => {}
+                        }
+                        if let Some((x, y)) = n.kind.place().map(|(x, y)| (*x, *y)).filter(|_| !size && !n.path.is_empty()) {
+                            n.path = o.path.clone();
+                            n.put(now, (x, y));
                         }
                     }
                 }
@@ -447,7 +533,10 @@ impl App {
         if d.sel != Sel::None {
             d.words.sel = None;
         } else if d.side == Side::Mouse {
-            return mouse_panel(ui, d);
+            if mouse_panel(ui, d) {
+                self.pick_picture(|p, f| p.pointer.picture = Some(f));
+            }
+            return;
         } else if d.side == Side::Words {
             return self.words_panel(ui);
         }
@@ -463,7 +552,7 @@ impl App {
             slider(ui, l, &mut x, 0.0..=2.0, true);
             *v = x as f32;
         };
-        let mut pick_back = false;
+        let (mut pick_back, mut track) = (false, false);
         match d.sel {
             Sel::Clip(id) => {
                 let Some(i) = d.p.clips.iter().position(|c| c.id == id) else { return d.sel = Sel::None };
@@ -546,6 +635,30 @@ impl App {
                     if c.layout != Layout::Screen {
                         slider(ui, "Zoom", &mut c.cam.zoom, 1.0..=3.0, true);
                         ui.checkbox(&mut c.cam.mirror, "Mirror the camera");
+                        heading(ui, "BEHIND YOU");
+                        choice(ui, &mut c.cam.behind, &[(Behind::Keep, "Keep"), (Behind::Person, "Remove"), (Behind::Green, "Green screen")]);
+                        if c.cam.behind != Behind::Keep {
+                            choice(ui, &mut c.cam.soften, &[(false, "See-through"), (true, "Blurred")]);
+                        }
+                        if c.cam.behind == Behind::Green {
+                            ui.horizontal(|ui| {
+                                side_label(ui, "Wall");
+                                ui.color_edit_button_srgb(&mut c.cam.green);
+                            });
+                            slider(ui, "Reach", &mut c.cam.reach, 0.0..=1.0, true);
+                        }
+                        tune_panel(ui, "Camera colours", &mut c.cam.tune, &slider);
+                    }
+                }
+                if i > 0 {
+                    heading(ui, "TRANSITION FROM THE CLIP BEFORE");
+                    choice(ui, &mut c.join, &[(Join::Cut, "Cut"), (Join::Dissolve, "Dissolve"), (Join::Glide, "Glide"), (Join::Slide, "Slide")]);
+                    choice(ui, &mut c.join, &[(Join::Wipe, "Wipe"), (Join::Zoom, "Zoom"), (Join::Flash, "Flash")]);
+                    if c.join != Join::Cut {
+                        slider(ui, "Length", &mut c.join_len, 0.1..=3.0, false);
+                    }
+                    if c.join == Join::Glide {
+                        ui.label(RichText::new("The screen and the camera move from their old places to the new ones. Split a clip, then change the layout of the second part.").small().color(DIM));
                     }
                 }
                 heading(ui, "PICTURE");
@@ -555,18 +668,39 @@ impl App {
                         slider(ui, l, &mut c.crop[k], 0.0..=0.45, true);
                     }
                 });
-                if m.mic.is_some() || m.system.is_some() {
+                tune_panel(ui, "Colours", &mut c.tune, &slider);
+                if !c.frozen() && (m.mic.is_some() || m.system.is_some()) {
                     heading(ui, "SOUND");
                     ui.checkbox(&mut c.muted, "Mute this clip");
                     if !c.muted {
                         gain(ui, "Volume", &mut c.volume);
                     }
                 }
-                if !m.still {
+                if !m.still && !c.frozen() {
                     heading(ui, "SPEED");
                     let mut s = (c.speed * 100.0).round() as i64;
                     choice(ui, &mut s, &[(50, "½×"), (100, "1×"), (125, "1.25×"), (150, "1.5×"), (200, "2×"), (400, "4×")]);
+                    ui.horizontal(|ui| {
+                        side_label(ui, if c.ramp > 0.0 { "From" } else { "Exact" });
+                        ui.add(egui::DragValue::new(&mut s).speed(1.0).range(10..=1600).suffix("%"));
+                        if c.ramp > 0.0 {
+                            ui.label(RichText::new("to").color(DIM));
+                            let mut e = (c.ramp * 100.0).round() as i64;
+                            ui.add(egui::DragValue::new(&mut e).speed(1.0).range(10..=1600).suffix("%"));
+                            c.ramp = e as f64 / 100.0;
+                        }
+                    });
                     c.speed = s as f64 / 100.0;
+                    let mut on = c.ramp > 0.0;
+                    if ui.checkbox(&mut on, "Change speed along the way").changed() {
+                        c.ramp = if on { (c.speed * 2.0).min(8.0) } else { 0.0 };
+                    }
+                }
+                if c.frozen() {
+                    heading(ui, "FROZEN PICTURE");
+                    let mut len = c.len();
+                    slider(ui, "Length", &mut len, 0.2..=20.0, false);
+                    c.src_out = c.src_in + len * c.speed;
                 }
                 heading(ui, "FADE FROM AND TO BLACK");
                 slider(ui, "In", &mut c.fade_in, 0.0..=2.0, false);
@@ -580,7 +714,7 @@ impl App {
                 if d.p.clips.len() > 1 && ui.button("Use this look on every clip").on_hover_text("Copies layout, camera and crop").clicked() {
                     let c = d.p.clips[i].clone();
                     for x in &mut d.p.clips {
-                        (x.layout, x.cam_shape, x.cam_size, x.cam_pos, x.fill, x.crop, x.cam) = (c.layout, c.cam_shape, c.cam_size, c.cam_pos, c.fill, c.crop, c.cam.clone());
+                        (x.layout, x.cam_shape, x.cam_size, x.cam_pos, x.fill, x.crop, x.cam, x.tune) = (c.layout, c.cam_shape, c.cam_size, c.cam_pos, c.fill, c.crop, c.cam.clone(), c.tune);
                     }
                 }
             }
@@ -665,12 +799,25 @@ impl App {
                         ui.checkbox(pinned, "Move with the picture when it zooms");
                         ui.label(RichText::new("Drag it on the picture. The dot changes its size and direction.").small().color(DIM));
                     }
-                    Kind::Zoom { scale, follow, .. } => {
+                    Kind::Zoom { scale, follow, ease, tilt, .. } => {
                         ui.label(RichText::new("Zoom").size(17.0).strong());
-                        slider(ui, "Amount", scale, 1.1..=5.0, true);
+                        slider(ui, "Amount", scale, 1.0..=5.0, true);
                         choice(ui, follow, &[(false, "One place"), (true, "Follow mouse")]);
                         let tip = if *follow { "The view glides after the mouse, and rests while the mouse stays near the middle." } else { "Drag the frame on the picture to choose where to look." };
                         ui.label(RichText::new(tip).small().color(DIM));
+                        heading(ui, "MOVE");
+                        choice(ui, ease, &[(Ease::Smooth, "Smooth"), (Ease::Quick, "Quick"), (Ease::Gentle, "Gentle")]);
+                        choice(ui, ease, &[(Ease::Even, "Even"), (Ease::Spring, "Springy")]);
+                        heading(ui, "LEAN IN SPACE");
+                        for (l, v) in [("Sideways", &mut tilt.0), ("Back", &mut tilt.1)] {
+                            ui.horizontal(|ui| {
+                                side_label(ui, l);
+                                ui.add(Slider::new(v, -35.0..=35.0).max_decimals(0).suffix("°").trailing_fill(true));
+                            });
+                        }
+                        if *tilt != (0.0, 0.0) && ui.button("Straight").clicked() {
+                            *tilt = (0.0, 0.0);
+                        }
                     }
                     Kind::Blur { .. } => {
                         ui.label(RichText::new("Blur").size(17.0).strong());
@@ -684,6 +831,20 @@ impl App {
                         ui.checkbox(duck, "Lower it while someone talks");
                     }
                 }
+                let now = d.player.time();
+                if let Some((x, y)) = o.kind.place().map(|(x, y)| (*x, *y)) {
+                    heading(ui, "MOVEMENT");
+                    let mut on = !o.path.is_empty();
+                    if ui.checkbox(&mut on, "Moves over time").changed() {
+                        o.path = if on { vec![[(now - o.start).clamp(0.0, o.dur), x, y]] } else { vec![] };
+                    }
+                    if on {
+                        ui.label(RichText::new(format!("{} stop{}. Move the playhead, then drag it to its next place.", o.path.len(), if o.path.len() == 1 { "" } else { "s" })).small().color(DIM));
+                    }
+                    if matches!(o.kind, Kind::Blur { .. }) {
+                        track = ui.button("Follow what is under it").on_hover_text("Finds the same spot in every frame and keeps the blur on it, also while scrolling").clicked();
+                    }
+                }
                 heading(ui, "TIME");
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Start").color(DIM));
@@ -692,7 +853,11 @@ impl App {
                     ui.add(egui::DragValue::new(&mut o.dur).speed(0.05).range(0.1..=1e6).max_decimals(2).suffix(" s"));
                 });
                 ui.add_space(8.0);
-                if ui.button("Delete").clicked() {
+                let gone = ui.button("Delete").clicked();
+                if track {
+                    self.track(id);
+                }
+                if gone {
                     self.delete();
                 }
             }
@@ -704,7 +869,7 @@ impl App {
                 }
                 heading(ui, "BACKGROUND");
                 let l = &mut d.p.look;
-                if choice(ui, &mut l.kind, &[(Back::Preset, "Ready"), (Back::Color, "Colour"), (Back::Picture, "Picture"), (Back::Screen, "Blurred")]) && l.padding == 0.0 {
+                if choice(ui, &mut l.kind, &[(Back::Preset, "Ready"), (Back::Color, "Colour"), (Back::Picture, "Picture")]) | choice(ui, &mut l.kind, &[(Back::Moving, "Moving"), (Back::Screen, "Blurred screen")]) && l.padding == 0.0 {
                     (l.padding, l.radius) = (0.05, 0.02);
                 }
                 match l.kind {
@@ -725,7 +890,7 @@ impl App {
                             }
                         }
                     })),
-                    Back::Color => drop(ui.horizontal(|ui| {
+                    Back::Color | Back::Moving => drop(ui.horizontal(|ui| {
                         ui.label(RichText::new("From").color(DIM));
                         ui.color_edit_button_srgb(&mut l.colors[0]);
                         ui.label(RichText::new("to").color(DIM));
@@ -747,6 +912,21 @@ impl App {
                 slider(ui, "Border", &mut l.padding, 0.0..=0.2, true);
                 slider(ui, "Corners", &mut l.radius, 0.0..=0.1, true);
                 slider(ui, "Shadow", &mut l.shadow, 0.0..=1.0, true);
+                heading(ui, "FRAME AROUND THE SCREEN");
+                let old = l.frame;
+                choice(ui, &mut l.frame, &[(Frame::None, "None"), (Frame::Window, "Window"), (Frame::Browser, "Browser")]);
+                choice(ui, &mut l.frame, &[(Frame::Laptop, "Laptop"), (Frame::Phone, "Phone")]);
+                if old != l.frame && l.padding < 0.03 {
+                    l.padding = 0.05;
+                }
+                if l.frame != Frame::None {
+                    ui.checkbox(&mut l.frame_light, "Light");
+                }
+                if l.frame == Frame::Browser {
+                    ui.add(egui::TextEdit::singleline(&mut l.address).hint_text("Address to show").desired_width(f32::INFINITY));
+                }
+                heading(ui, "MOTION");
+                ui.checkbox(&mut l.motion_blur, "Motion blur").on_hover_text("Smears fast moves like a film camera. Exports take longer where something moves.");
                 heading(ui, "SOUND MIX");
                 gain(ui, "Voice", &mut d.p.mix.mic);
                 gain(ui, "Computer", &mut d.p.mix.system);
@@ -776,24 +956,43 @@ impl App {
             }
         }
         if pick_back {
-            self.job("Choosing a picture", |_| {
-                let f = rfd::FileDialog::new().add_filter("Pictures", &["png", "jpg", "jpeg", "webp", "bmp"]).pick_file();
-                Ok(Box::new(move |app: &mut App| {
-                    if let (Some(f), Some(d)) = (f, app.doc.as_mut()) {
-                        d.p.look.picture = Some(f);
-                    }
-                }))
-            });
+            self.pick_picture(|p, f| p.look.picture = Some(f));
         }
+    }
+    fn pick_picture(&mut self, set: fn(&mut Project, PathBuf)) {
+        self.job("Choosing a picture", move |_| {
+            let f = rfd::FileDialog::new().add_filter("Pictures", &["png", "jpg", "jpeg", "webp", "bmp"]).pick_file();
+            Ok(Box::new(move |app: &mut App| {
+                if let (Some(f), Some(d)) = (f, app.doc.as_mut()) {
+                    set(&mut d.p, f);
+                }
+            }))
+        });
+    }
+    /// Keeps a blur on the thing it covers.
+    fn track(&mut self, id: Id) {
+        let Some(d) = &self.doc else { return };
+        let (p, file) = (d.p.clone(), d.file.clone());
+        self.job("Following", move |prog| {
+            let path = crate::track::follow(&p, id, &|k| prog.store((k * 100.0) as u32, Relaxed))?;
+            Ok(Box::new(move |app: &mut App| {
+                let Some(d) = app.doc.as_mut().filter(|d| d.file == file) else { return };
+                if let Some(o) = d.p.overlays.iter_mut().find(|o| o.id == id) {
+                    o.path = path;
+                }
+                app.say("The blur now moves with it. Play it once to check.");
+            }))
+        });
     }
 }
 
-fn mouse_panel(ui: &mut Ui, d: &mut Doc) {
+/// Returns true when a pointer picture is to be chosen.
+fn mouse_panel(ui: &mut Ui, d: &mut Doc) -> bool {
     ui.label(RichText::new("Mouse").size(17.0).strong());
     let tracks: Vec<_> = d.p.clips.iter().filter_map(|c| d.p.media(c.media)?.mouse.as_ref()).filter_map(|f| crate::mouse::get(f)).collect();
     if tracks.is_empty() {
         ui.label(RichText::new("These clips have no recorded mouse path. Recordings made with this version of Zipreel have one.").color(DIM));
-        return;
+        return false;
     }
     let clicks = tracks.iter().any(|t| !t.clicks.is_empty());
     heading(ui, "FOLLOW THE MOUSE");
@@ -805,7 +1004,7 @@ fn mouse_panel(ui: &mut Ui, d: &mut Doc) {
         if ui.button("Follow all the time").on_hover_text("One zoom over the whole video").clicked() {
             d.p.overlays.retain(|o| !matches!(o.kind, Kind::Zoom { follow: true, .. }));
             let (id, dur) = (d.p.id(), d.p.main_len());
-            d.p.overlays.push(Overlay { id, start: 0.0, dur, kind: Kind::Zoom { x: 0.5, y: 0.5, scale: 1.6, follow: true } });
+            d.p.overlays.push(Overlay::new(id, 0.0, dur, Kind::zoom(1.6, true)));
         }
     });
     let mut zooms: Vec<&mut f64> = d.p.overlays.iter_mut().filter_map(|o| if let Kind::Zoom { follow: true, scale, .. } = &mut o.kind { Some(scale) } else { None }).collect();
@@ -835,6 +1034,19 @@ fn mouse_panel(ui: &mut Ui, d: &mut Doc) {
         pct(ui, "Size", &mut p.size, 50.0..=400.0);
         ui.checkbox(&mut p.hide_idle, "Hide it while it rests");
     }
+    let mut pick = false;
+    if p.show {
+        choice(ui, &mut p.arrow, &[(Arrow::Dark, "Dark"), (Arrow::Light, "Light"), (Arrow::Dot, "Dot"), (Arrow::Picture, "Own")]);
+        if p.arrow == Arrow::Picture {
+            ui.horizontal(|ui| {
+                pick = ui.button("Choose picture").on_hover_text("A PNG with a clear background").clicked();
+                let n = p.picture.as_ref().and_then(|f| f.file_name()).map_or("None yet".into(), |n| n.to_string_lossy().into_owned());
+                ui.add(egui::Label::new(RichText::new(n).small().color(DIM)).truncate());
+            });
+            pct(ui, "Tip across", &mut p.tip.0, 0.0..=100.0);
+            pct(ui, "Tip down", &mut p.tip.1, 0.0..=100.0);
+        }
+    }
     pct(ui, "Smoothing", &mut p.smooth, 0.0..=100.0);
     heading(ui, "CLICKS");
     choice(ui, &mut p.click, &[(Click::None, "None"), (Click::Ring, "Ring"), (Click::Ripple, "Ripple")]);
@@ -846,6 +1058,18 @@ fn mouse_panel(ui: &mut Ui, d: &mut Doc) {
             ui.color_edit_button_srgb(&mut p.color);
         });
     }
+    pick
+}
+fn tune_panel(ui: &mut Ui, name: &str, t: &mut Tune, slider: &dyn Fn(&mut Ui, &str, &mut f64, std::ops::RangeInclusive<f64>, bool)) {
+    egui::CollapsingHeader::new(name).default_open(*t != Tune::default()).show(ui, |ui| {
+        ui.spacing_mut().indent = 0.0;
+        for (l, v) in [("Brightness", &mut t.light), ("Contrast", &mut t.contrast), ("Colour", &mut t.colour), ("Warmth", &mut t.warmth)] {
+            slider(ui, l, v, -1.0..=1.0, true);
+        }
+        if ui.add_enabled(*t != Tune::default(), egui::Button::new("Reset")).clicked() {
+            *t = Tune::default();
+        }
+    });
 }
 
 fn pauses_panel(ui: &mut Ui, d: &mut Doc) {

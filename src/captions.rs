@@ -20,7 +20,7 @@ pub fn said(p: &Project) -> Vec<Said<'_>> {
         for (i, w) in t.words.iter().enumerate().skip(first).take_while(|(_, w)| w.a < c.src_out) {
             let mid = (w.a + w.b) / 2.0;
             if mid >= c.src_in && mid < c.src_out {
-                let at = |t: f64| start + (t.clamp(c.src_in, c.src_out) - c.src_in) / c.speed;
+                let at = |t: f64| start + c.when(t.clamp(c.src_in, c.src_out));
                 v.push(Said { a: at(w.a), b: at(w.b), word: w, media: c.media, i });
             }
         }

@@ -20,6 +20,17 @@ pub fn run(args: &[String]) -> Option<i32> {
         "zoom-clicks" => zoom_clicks(&args[1..]),
         "bench-render" => bench_render(&args[1..]),
         "bench-play" => bench_play(&args[1..]),
+        "follow-blurs" => (|| {
+            let file = PathBuf::from(args.get(1).ok_or("usage: zipreel follow-blurs PROJECT")?);
+            let mut p = Project::load(&file)?;
+            for i in 0..p.overlays.len() {
+                if matches!(p.overlays[i].kind, Kind::Blur { .. }) {
+                    p.overlays[i].path = crate::track::follow(&p, p.overlays[i].id, &|_| ())?;
+                    println!("{} stops", p.overlays[i].path.len());
+                }
+            }
+            p.save(&file)
+        })(),
         "captions" => captions(&args[1..]),
         "listen" => listen(&args[1..]),
         "still" => still(&args[1..]),
@@ -32,7 +43,7 @@ pub fn run(args: &[String]) -> Option<i32> {
             Ok(())
         }
         "--help" | "-h" | "help" => {
-            println!("zipreel [project or video]        open the app\nzipreel toggle | pause            start/stop or pause the running app (bind these to a desktop shortcut)\nzipreel install                   add Zipreel to your app menu (Linux)\nzipreel devices                   list screens, cameras, microphones and encoders\nzipreel record --seconds N [--out DIR] [--fps 30|60] [--region X,Y,W,H] [--mic] [--system] [--camera] [--cpu]\nzipreel new PROJECT FILE|RECORDING...   start a project from files\nzipreel export PROJECT OUT.mp4 [--height 1080] [--fps N] [--quality 0-100] [--effort 0-2] [--max-mb N] [--cpu]\nzipreel zoom-clicks PROJECT [SCALE]     zoom in wherever the mouse was clicked\nzipreel captions PROJECT OUT.srt [--lang en] [--translate]   write down the words and save subtitles\nzipreel still PROJECT SECONDS OUT.png");
+            println!("zipreel [project or video]        open the app\nzipreel toggle | pause            start/stop or pause the running app (bind these to a desktop shortcut)\nzipreel install                   add Zipreel to your app menu (Linux)\nzipreel devices                   list screens, cameras, microphones and encoders\nzipreel record --seconds N [--out DIR] [--fps 30|60] [--region X,Y,W,H] [--mic] [--system] [--camera] [--cpu]\nzipreel new PROJECT FILE|RECORDING...   start a project from files\nzipreel export PROJECT OUT.mp4 [--height 1080] [--fps N] [--quality 0-100] [--effort 0-2] [--max-mb N] [--cpu]\nzipreel zoom-clicks PROJECT [SCALE]     zoom in wherever the mouse was clicked\nzipreel captions PROJECT OUT.srt [--lang en] [--translate]   write down the words and save subtitles\nzipreel follow-blurs PROJECT   keep every blur on what it covers\nzipreel still PROJECT SECONDS OUT.png");
             Ok(())
         }
         _ => return None,
@@ -168,7 +179,7 @@ fn new(args: &[String]) -> media::Res<()> {
         if sound {
             let kind = Kind::Audio { media: id, src_in: 0.0, volume: 0.35, fade_in: 0.5, fade_out: 2.0, duck: true };
             let id = p.id();
-            p.overlays.push(Overlay { id, start: 0.0, dur: len, kind });
+            p.overlays.push(Overlay::new(id, 0.0, len, kind));
         } else {
             p.add_clip(id, usize::MAX);
         }

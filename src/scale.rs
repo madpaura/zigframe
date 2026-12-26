@@ -109,7 +109,7 @@ pub fn blit(src: &View, crop: RectF, dst: &mut Yuv, to: RectF, radius: f64, shar
         return;
     }
     let (sx, sy) = (crop.w / to.w, crop.h / to.h);
-    let radius = radius.min(to.w / 2.0).min(to.h / 2.0);
+    let radius = (radius.min(to.w / 2.0).min(to.h / 2.0) - 1e-6).max(0.0);
     let axes: Vec<(Axis, Axis)> = [1.0, 0.5]
         .iter()
         .map(|&k| {

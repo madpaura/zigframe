@@ -164,18 +164,18 @@ impl Fonts {
         let (w, h) = (((x1 - x0 + 2.0 * pad) as usize + 2) & !1, ((hh + 1.3 * pad) as usize + 2) & !1);
         let (ox, oy) = ((pad - x0) as i32, (0.65 * pad) as i32);
         let mut ink = vec![[0u8; 4]; w * h];
-        b.draw(&mut self.sys, &mut self.cache, Color::rgb(255, 255, 255), |x, y, gw, gh, c| {
-            if [c.r(), c.g(), c.b()] == UNSEEN {
-                return;
-            }
-            for j in y + oy..y + oy + gh as i32 {
-                for i in x + ox..x + ox + gw as i32 {
+        let unseen = Color::rgb(UNSEEN[0], UNSEEN[1], UNSEEN[2]);
+        for run in b.layout_runs() {
+            for g in run.glyphs.iter().filter(|g| g.color_opt != Some(unseen)) {
+                let at = g.physical((0.0, run.line_y), 1.0);
+                self.cache.with_pixels(&mut self.sys, at.cache_key, g.color_opt.unwrap_or(Color::rgb(255, 255, 255)), |x, y, c| {
+                    let (i, j) = (at.x + x + ox, at.y + y + oy);
                     if i >= 0 && j >= 0 && (i as usize) < w && (j as usize) < h && c.a() > ink[j as usize * w + i as usize][3] {
                         ink[j as usize * w + i as usize] = [c.r(), c.g(), c.b(), c.a()];
                     }
-                }
+                });
             }
-        });
+        }
         // From the back: plate or soft shadow, outline, letters.
         let mut px4: Vec<[f32; 4]> = vec![[0.0; 4]; w * h];
         let alpha = |g: f32| ink.iter().map(move |p| p[3] as f32 / 255.0 * g).collect::<Vec<f32>>();

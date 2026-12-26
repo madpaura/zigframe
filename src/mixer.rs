@@ -14,10 +14,14 @@ struct Stretch {
 }
 impl Stretch {
     const H: i64 = 960;
-    fn src(&self, k: i64, speed: f64) -> i64 {
-        (k as f64 * Self::H as f64 * speed) as i64 + self.shift.get(&k).copied().unwrap_or(0)
+    /// `gone` tells how much of the recording passes in so many seconds of the clip.
+    fn place(k: i64, gone: &dyn Fn(f64) -> f64) -> i64 {
+        (gone((k * Self::H) as f64 / R) * R) as i64
     }
-    fn align(&mut self, k: i64, speed: f64, w: &Wave, base: i64) {
+    fn src(&self, k: i64, gone: &dyn Fn(f64) -> f64) -> i64 {
+        Self::place(k, gone) + self.shift.get(&k).copied().unwrap_or(0)
+    }
+    fn align(&mut self, k: i64, gone: &dyn Fn(f64) -> f64, w: &Wave, base: i64) {
         if self.shift.contains_key(&k) {
             return;
         }
@@ -27,8 +31,8 @@ impl Stretch {
                 let s = w.at(base + i);
                 s[0] + s[1]
             };
-            let want = self.src(k - 1, speed) + Self::H;
-            let near = (k as f64 * Self::H as f64 * speed) as i64;
+            let want = self.src(k - 1, gone) + Self::H;
+            let near = Self::place(k, gone);
             let target: Vec<f32> = (0..Self::H / 8).map(|i| mono(want + i * 8)).collect();
             let score = |d: i64| {
                 let (mut dot, mut e) = (0f32, 1e-6f32);
@@ -49,16 +53,16 @@ impl Stretch {
         self.shift.insert(k, best);
     }
     /// Output sample i of the stretched clip whose source starts at `base`.
-    fn fill(&mut self, i0: i64, speed: f64, w: &Wave, base: i64, gain: f32, out: &mut [f32]) {
+    fn fill(&mut self, i0: i64, gone: &dyn Fn(f64) -> f64, w: &Wave, base: i64, gain: f32, out: &mut [f32]) {
         for (n, o) in out.chunks_exact_mut(2).enumerate() {
             let i = i0 + n as i64;
             let (k, r) = (i.div_euclid(Self::H), i.rem_euclid(Self::H));
             if n == 0 || r == 0 {
-                self.align(k - 1, speed, w, base);
-                self.align(k, speed, w, base);
+                self.align(k - 1, gone, w, base);
+                self.align(k, gone, w, base);
             }
             let f = 0.5 - 0.5 * (std::f32::consts::PI * r as f32 / Self::H as f32).cos();
-            let (a, b) = (w.at(base + self.src(k - 1, speed) + Self::H + r), w.at(base + self.src(k, speed) + r));
+            let (a, b) = (w.at(base + self.src(k - 1, gone) + Self::H + r), w.at(base + self.src(k, gone) + r));
             o[0] += (a[0] * (1.0 - f) + b[0] * f) * gain;
             o[1] += (a[1] * (1.0 - f) + b[1] * f) * gain;
         }
@@ -91,7 +95,7 @@ impl Mixer {
         // An imported video's own sound counts as the voice.
         let Some(w) = Self::mic(p, m).or(m.system.as_ref()).and_then(|f| wave::get(f)) else { return false };
         let Some(pk) = w.peaks_ready() else { return false };
-        let at = ((c.src_in + (t - s) * c.speed) * PPS as f64) as usize;
+        let at = (c.src(t - s) * PPS as f64) as usize;
         pk[at.saturating_sub(5).min(pk.len())..(at + 25).min(pk.len())].iter().any(|&v| v > 55) // about -27 dB
     }
 
@@ -108,7 +112,7 @@ impl Mixer {
         for (ci, c) in p.clips.iter().enumerate() {
             let (a, b) = (s, s + c.len());
             s = b;
-            if b <= t0 || a >= t1 || c.muted {
+            if b <= t0 || a >= t1 || c.muted || c.frozen() {
                 continue;
             }
             let Some(m) = p.media(c.media) else { continue };
@@ -117,7 +121,7 @@ impl Mixer {
             if x1 <= x0 {
                 continue;
             }
-            let joins = |l: &Clip, r: &Clip| l.media == r.media && l.speed == r.speed && (l.src_out - r.src_in).abs() < 1e-4;
+            let joins = |l: &Clip, r: &Clip| l.media == r.media && (l.rate(l.len()) - r.speed).abs() < 1e-6 && (l.src_out - r.src_in).abs() < 1e-4;
             let soft_in = ci == 0 || !joins(&p.clips[ci - 1], c);
             let soft_out = ci + 1 == count || !joins(c, &p.clips[ci + 1]);
             let base = (c.src_in * R).round() as i64;
@@ -128,7 +132,7 @@ impl Mixer {
                 if g <= 0.0 {
                     continue;
                 }
-                if (c.speed - 1.0).abs() < 1e-6 {
+                if (c.speed - 1.0).abs() < 1e-6 && c.ramp == 0.0 {
                     let o = base + x0 - fa;
                     for (i, d) in buf.chunks_exact_mut(2).enumerate() {
                         let v = w.at(o + i as i64);
@@ -136,12 +140,12 @@ impl Mixer {
                         d[1] += v[1] * g;
                     }
                 } else {
-                    let key = (c.speed * 1e6) as u64 ^ (base as u64) << 24;
+                    let key = (c.speed * 1e6) as u64 ^ (c.ramp * 1e6) as u64 * 7919 ^ (base as u64) << 24;
                     let e = self.stretch.entry((c.id, is_mic)).or_default();
                     if e.0 != key || !seq {
                         *e = (key, Stretch::default());
                     }
-                    e.1.fill(x0 - fa, c.speed, &w, base, g, &mut buf);
+                    e.1.fill(x0 - fa, &|t| c.gone(t), &w, base, g, &mut buf);
                 }
             }
             // Fades, and a 4 ms ramp at real cuts so they never click.
