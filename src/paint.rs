@@ -1,6 +1,7 @@
 //! Shapes drawn straight onto a frame, smooth at any position: pointer, click rings, shadows, outlines.
 use crate::capture::Shape;
 use crate::media::Yuv;
+use crate::project::Form;
 use crate::scale::RectF;
 use rayon::prelude::*;
 
@@ -32,6 +33,38 @@ pub fn paint(d: &mut Yuv, bb: RectF, color: [u8; 3], cover: impl Fn(f32, f32) ->
         let one = |(i, l): (usize, &mut [u8])| row(&mut l[x0..x1], c, x0, ((y0 + i) as f32 + 0.5) * k as f32, k as f32);
         let area = &mut p[y0 * w..y1 * w];
         if big { area.par_chunks_mut(w).enumerate().for_each(one) } else { area.chunks_mut(w).enumerate().for_each(one) }
+    }
+}
+
+/// Like `paint`, for thin things: `dist` is the distance to the shape, and nothing is drawn further than `reach` from it.
+fn paint_near(d: &mut Yuv, bb: RectF, color: [u8; 3], reach: f32, dist: impl Fn(f32, f32) -> f32 + Sync, cover: impl Fn(f32, f32, f32) -> f32 + Sync) {
+    let c = yuv(color);
+    let even = |v: f64, m: usize| (v.clamp(0.0, m as f64) as usize) & !1;
+    let (x0, x1, y0, y1) = (even(bb.x, d.w), even(bb.x + bb.w + 2.0, d.w), even(bb.y, d.h), even(bb.y + bb.h + 2.0, d.h));
+    if x1 <= x0 || y1 <= y0 {
+        return;
+    }
+    let w = d.w;
+    for (p, c, k) in [(&mut d.y, c[0], 1), (&mut d.u, c[1], 2), (&mut d.v, c[2], 2)] {
+        let (w, x0, x1, y0, y1, f) = (w / k, x0 / k, x1 / k, y0 / k, y1 / k, k as f32);
+        p[y0 * w..y1 * w].par_chunks_mut(w).with_min_len(32).enumerate().for_each(|(i, l)| {
+            let y = ((y0 + i) as f32 + 0.5) * f;
+            for (n, part) in l[x0..x1].chunks_mut(16).enumerate() {
+                let from = x0 + n * 16;
+                // Too far away for any of these sixteen to be touched.
+                if dist((from + 8) as f32 * f, y) > reach + 9.0 * f {
+                    continue;
+                }
+                for (j, v) in part.iter_mut().enumerate() {
+                    let x = ((from + j) as f32 + 0.5) * f;
+                    let e = dist(x, y);
+                    if e < reach {
+                        let a = cover(e, x, y).clamp(0.0, 1.0);
+                        *v = (*v as f32 + (c - *v as f32) * a + 0.5) as u8;
+                    }
+                }
+            }
+        });
     }
 }
 
@@ -134,6 +167,109 @@ pub fn spotlight(d: &mut Yuv, area: RectF, x: f64, y: f64, r: f64, strength: f64
                 }
             }
         });
+    }
+}
+
+/// Arrows, boxes and marks. `grown` runs from 0 to 1 while the shape is being drawn.
+#[allow(clippy::too_many_arguments)]
+pub fn shape(d: &mut Yuv, form: Form, a: (f64, f64), b: (f64, f64), line: f64, fill: bool, grown: f64, fade: f64, color: [u8; 3]) {
+    if grown <= 0.0 || fade <= 0.0 {
+        return;
+    }
+    let (g, f, w) = (grown as f32, fade as f32, line.max(1.0) as f32);
+    let r = RectF::new(a.0.min(b.0), a.1.min(b.1), (b.0 - a.0).abs(), (b.1 - a.1).abs());
+    let pad = line * 4.0 + 4.0;
+    let bb = RectF::new(r.x - pad, r.y - pad, r.w + 2.0 * pad, r.h + 2.0 * pad);
+    // A dark halo keeps thin lines readable on any picture.
+    let halo = |e: f32| { let k = (1.0 - e / (w * 0.9 + 1.5)).clamp(0.0, 1.0); k * k * 0.32 };
+    let wide = w * 0.9 + 1.5;
+    let edge = |e: f32| (0.5 - e).clamp(0.0, 1.0);
+    match form {
+        Form::Arrow | Form::Line => {
+            let (p, q) = ([a.0 as f32, a.1 as f32], [(a.0 + (b.0 - a.0) * grown) as f32, (a.1 + (b.1 - a.1) * grown) as f32]);
+            let long = ((q[0] - p[0]).powi(2) + (q[1] - p[1]).powi(2)).sqrt().max(0.01);
+            let u = [(q[0] - p[0]) / long, (q[1] - p[1]) / long];
+            let head = (w * 4.2).min(long);
+            let tri = [q, [q[0] - u[0] * head - u[1] * head * 0.52, q[1] - u[1] * head + u[0] * head * 0.52], [q[0] - u[0] * head + u[1] * head * 0.52, q[1] - u[1] * head - u[0] * head * 0.52]];
+            let end = if form == Form::Arrow { [q[0] - u[0] * head * 0.8, q[1] - u[1] * head * 0.8] } else { q };
+            let dist = |x: f32, y: f32| {
+                let e = capsule(x, y, p, end, w / 2.0);
+                if form == Form::Arrow { e.min(polygon(&tri, x, y) - w * 0.12) } else { e }
+            };
+            paint_near(d, bb, [0; 3], wide, dist, |e, _, _| halo(e) * f);
+            paint_near(d, bb, color, 0.5, dist, |e, _, _| edge(e) * f);
+        }
+        Form::Box | Form::Ellipse => {
+            let (cx, cy, rx, ry) = ((r.x + r.w / 2.0) as f32, (r.y + r.h / 2.0) as f32, (r.w / 2.0).max(1.0) as f32, (r.h / 2.0).max(1.0) as f32);
+            let rad = w * 1.6;
+            let dist = |x: f32, y: f32| {
+                if form == Form::Box {
+                    return rounded(x, y, r, rad);
+                }
+                let (px, py) = (x - cx, y - cy);
+                let k0 = ((px / rx).powi(2) + (py / ry).powi(2)).sqrt();
+                let k1 = ((px / (rx * rx)).powi(2) + (py / (ry * ry)).powi(2)).sqrt();
+                if k1 < 1e-6 { -rx.min(ry) } else { k0 * (k0 - 1.0) / k1 }
+            };
+            // The outline is drawn around like a pen would.
+            let shown = |x: f32, y: f32| {
+                let turn = ((y - cy) / ry).atan2((x - cx) / rx) / std::f32::consts::TAU + 0.625;
+                if g >= 1.0 || turn.fract() <= g { f } else { 0.0 }
+            };
+            let rim = |x: f32, y: f32| dist(x, y).abs() - w / 2.0;
+            if fill {
+                paint(d, bb, color, |x, y| edge(dist(x, y)) * 0.28 * f * g);
+            }
+            paint_near(d, bb, [0; 3], wide, rim, |e, x, y| halo(e) * shown(x, y));
+            paint_near(d, bb, color, 0.5, rim, |e, x, y| edge(e) * shown(x, y));
+        }
+        Form::Marker => {
+            // Ink that lets dark text show through: it multiplies instead of covering.
+            let area = RectF { w: r.w * grown, ..r };
+            let c = yuv(color);
+            let even = |v: f64, m: usize| (v.clamp(0.0, m as f64) as usize) & !1;
+            let (x0, x1, y0, y1) = (even(area.x, d.w), even(area.x + area.w + 1.0, d.w), even(area.y, d.h), even(area.y + area.h + 1.0, d.h));
+            let rad = (r.h * 0.12) as f32;
+            let w = d.w;
+            // Dark pictures need a pen that glows, light ones a pen that lets the letters stay dark.
+            let (mut sum, mut n) = (0, 1);
+            for y in (y0..y1).step_by(7) {
+                for v in d.y[y * w + x0..y * w + x1].iter().step_by(7) {
+                    sum += *v as usize;
+                    n += 1;
+                }
+            }
+            let low = if sum / n < 90 { 0.32 } else { 0.0 };
+            for y in (y0..y1).step_by(2) {
+                for x in (x0..x1).step_by(2) {
+                    let k = edge(rounded(x as f32 + 1.0, y as f32 + 1.0, area, rad)) * 0.85 * f;
+                    if k <= 0.0 {
+                        continue;
+                    }
+                    let mut light = 0.0;
+                    for j in 0..2 {
+                        for i in 0..2 {
+                            let v = &mut d.y[(y + j) * w + x + i];
+                            let l = (*v as f32 - 16.0).max(0.0) / 219.0;
+                            light += l / 4.0;
+                            let to = 16.0 + (c[0] - 16.0) * (low + (1.0 - low) * l);
+                            *v = (*v as f32 + (to - *v as f32) * k + 0.5) as u8;
+                        }
+                    }
+                    let at = y / 2 * (w / 2) + x / 2;
+                    let k = k * (0.45 + 0.55 * light.max(low));
+                    d.u[at] = (d.u[at] as f32 + (c[1] - d.u[at] as f32) * k + 0.5) as u8;
+                    d.v[at] = (d.v[at] as f32 + (c[2] - d.v[at] as f32) * k + 0.5) as u8;
+                }
+            }
+        }
+        Form::Step => {
+            let (cx, cy, rad) = ((r.x + r.w / 2.0) as f32, (r.y + r.h / 2.0) as f32, (r.w.min(r.h) / 2.0) as f32 * g);
+            let dist = |x: f32, y: f32| ((x - cx).powi(2) + (y - cy).powi(2)).sqrt() - rad;
+            paint(d, bb, [0; 3], |x, y| { let k = (1.0 - dist(x, y - rad * 0.12) / (rad * 0.5)).clamp(0.0, 1.0); k * k * 0.4 * f });
+            paint(d, bb, [255; 3], |x, y| edge(dist(x, y)) * f);
+            paint(d, bb, color, |x, y| edge(dist(x, y) + rad * 0.12) * f);
+        }
     }
 }
 

@@ -2,7 +2,9 @@
 use crate::media::{self, Res};
 use crate::record::Manifest;
 use serde::{Deserialize, Serialize};
+use crate::speech::Transcript;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 pub type Id = u64;
 pub const MIN_LEN: f64 = 0.04;
@@ -33,7 +35,7 @@ impl Aspect {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
 pub struct Media {
     pub id: Id,
     pub name: String,
@@ -50,6 +52,9 @@ pub struct Media {
     pub mic: Option<PathBuf>,
     pub mic_clean: Option<PathBuf>,
     pub system: Option<PathBuf>,
+    /// What was said, once someone asked for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub words: Option<Arc<Transcript>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Default)]
@@ -129,9 +134,112 @@ pub enum TextStyle {
     LowerThird,
     Caption,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Default)]
+pub enum Anim {
+    None,
+    #[default]
+    Fade,
+    Pop,
+    Slide,
+    /// Letter by letter.
+    Type,
+    /// Word by word.
+    Words,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Default)]
+pub enum Align {
+    Left,
+    #[default]
+    Middle,
+    Right,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TextLook {
+    pub font: String,
+    pub bold: bool,
+    pub italic: bool,
+    pub upper: bool,
+    pub align: Align,
+    /// Colour and strength of the plate behind the text, when there is one.
+    pub plate: [u8; 3],
+    pub plate_alpha: f64,
+    /// Outline width as a fraction of the letter size.
+    pub outline: f64,
+    pub outline_color: [u8; 3],
+    pub shadow: bool,
+    pub anim: Anim,
+}
+impl Default for TextLook {
+    fn default() -> Self {
+        TextLook { font: "Inter".into(), bold: true, italic: false, upper: false, align: Align::Middle, plate: [16, 18, 24], plate_alpha: 0.78, outline: 0.0, outline_color: [0; 3], shadow: true, anim: Anim::Fade }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Form {
+    Arrow,
+    Line,
+    Box,
+    Ellipse,
+    /// A highlighter pen.
+    Marker,
+    /// A numbered dot.
+    Step,
+}
+
+/// How captions show which word is being said.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Default)]
+pub enum Karaoke {
+    #[default]
+    Off,
+    /// The word lights up.
+    Light,
+    /// Words appear as they are said.
+    Grow,
+    /// One big word at a time.
+    Single,
+}
+/// Captions made from the transcript.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Captions {
+    pub show: bool,
+    pub y: f64,
+    pub size: f64,
+    pub color: [u8; 3],
+    pub accent: [u8; 3],
+    pub karaoke: Karaoke,
+    /// Most letters at a time.
+    pub most: usize,
+    pub backing: bool,
+    pub look: TextLook,
+}
+impl Default for Captions {
+    fn default() -> Self {
+        Captions { show: false, y: 0.88, size: 0.05, color: [255; 3], accent: [255, 214, 10], karaoke: Karaoke::Off, most: 42, backing: true, look: TextLook::default() }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Kind {
-    Text { text: String, style: TextStyle, x: f64, y: f64, size: f64, color: [u8; 3], backing: bool },
+    Text { text: String, style: TextStyle, x: f64, y: f64, size: f64, color: [u8; 3], backing: bool, #[serde(default)] look: TextLook },
+    Shape {
+        form: Form,
+        /// Top left and size; for lines and arrows from x, y to x + w, y + h.
+        x: f64,
+        y: f64,
+        w: f64,
+        h: f64,
+        color: [u8; 3],
+        /// Line width as a fraction of the picture's short side.
+        width: f64,
+        fill: bool,
+        /// The number of a step.
+        n: u32,
+        /// Stays on its place in the recording while the view zooms.
+        pinned: bool,
+    },
     Image { path: PathBuf, x: f64, y: f64, w: f64, opacity: f32 },
     Zoom {
         x: f64,
@@ -157,7 +265,7 @@ impl Overlay {
     }
     pub fn lane(&self) -> usize {
         match self.kind {
-            Kind::Text { .. } | Kind::Image { .. } => 0,
+            Kind::Text { .. } | Kind::Image { .. } | Kind::Shape { .. } => 0,
             Kind::Zoom { .. } => 1,
             Kind::Blur { .. } => 2,
             Kind::Audio { .. } => 3,
@@ -275,6 +383,7 @@ pub struct Project {
     pub look: Look,
     pub mix: Mix,
     pub pointer: Pointer,
+    pub captions: Captions,
     pub media: Vec<Media>,
     pub clips: Vec<Clip>,
     pub overlays: Vec<Overlay>,
@@ -481,13 +590,14 @@ impl Project {
             mic: f("mic.wav", m.mic),
             mic_clean: None,
             system: f("system.wav", m.system),
+            words: None,
         });
         id
     }
     /// Imports any video, picture or sound file. Sound is unpacked into `cache` once.
     pub fn import(&mut self, path: &Path, cache: &Path, progress: &mut dyn FnMut(f64) -> bool) -> Res<Id> {
         let i = media::probe(path)?;
-        let mut m = Media { id: 0, name: path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), duration: i.duration, still: i.is_still, video: None, size: (i.width, i.height), camera: None, mouse: None, mic: None, mic_clean: None, system: None };
+        let mut m = Media { id: 0, name: path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), duration: i.duration, still: i.is_still, video: None, size: (i.width, i.height), camera: None, mouse: None, mic: None, mic_clean: None, system: None, words: None };
         if i.width > 0 {
             m.video = Some(path.to_path_buf());
         }
@@ -573,7 +683,7 @@ mod tests {
     use super::*;
     fn demo() -> Project {
         let mut p = Project::new("t");
-        p.media.push(Media { id: 1, name: "a".into(), duration: 10.0, still: false, video: Some("a.mkv".into()), size: (1920, 1080), mouse: None, camera: None, mic: None, mic_clean: None, system: None });
+        p.media.push(Media { id: 1, name: "a".into(), duration: 10.0, still: false, video: Some("a.mkv".into()), size: (1920, 1080), mouse: None, camera: None, mic: None, mic_clean: None, system: None, words: None });
         p.next_id = 1;
         p.add_clip(1, 0);
         p

@@ -33,6 +33,10 @@ pub struct Settings {
     pub export_effort: u8,
     /// Zoom in on clicks as soon as a recording is finished.
     pub auto_zoom: bool,
+    pub speech_lang: String,
+    /// Write captions in English, whatever is spoken.
+    pub speech_english: bool,
+    pub speech_model: Option<PathBuf>,
     pub recent: Vec<PathBuf>,
 }
 impl Default for Settings {
@@ -58,6 +62,9 @@ impl Default for Settings {
             export_level: 80,
             export_effort: 1,
             auto_zoom: false,
+            speech_lang: "auto".into(),
+            speech_english: false,
+            speech_model: None,
             recent: vec![],
         }
     }

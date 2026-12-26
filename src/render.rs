@@ -3,10 +3,11 @@ use crate::media::{Decoder, View, Yuv};
 use crate::{mouse, paint};
 use crate::project::*;
 use crate::scale::{RectF, blit};
-use crate::text::{Fonts, Sprite};
+use crate::text::{Fonts, Sprite, Style, UNSEEN};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
+use std::sync::{Arc, Mutex};
 
 type Key = (Id, bool);
 struct Slot {
@@ -29,6 +30,8 @@ pub struct Renderer {
     /// The backdrop with the shadow of a picture that is standing still.
     shaded: Option<(String, Option<Yuv>)>,
     photo: Option<(PathBuf, Option<image::RgbImage>)>,
+    /// Captions, with what they were made from.
+    lines: Option<(Vec<Clip>, Vec<usize>, usize, Vec<crate::captions::Line>)>,
     tick: u64,
     /// Export quality scaling.
     pub sharp: bool,
@@ -125,7 +128,7 @@ pub fn zoom_at(p: &Project, t: f64) -> (f64, f64, f64) {
 
 impl Renderer {
     pub fn new(sharp: bool) -> Self {
-        Renderer { slots: HashMap::new(), warm: vec![], fonts: None, sprites: HashMap::new(), back: None, shaded: None, photo: None, tick: 0, sharp }
+        Renderer { slots: HashMap::new(), warm: vec![], fonts: None, sprites: HashMap::new(), back: None, shaded: None, photo: None, lines: None, tick: 0, sharp }
     }
 
     fn open<'a>(key: Key, path: &PathBuf, slots: &'a mut HashMap<Key, Slot>, warm: &mut Vec<Warm>, tick: u64) -> Option<&'a mut Decoder> {
@@ -271,19 +274,125 @@ impl Renderer {
                     let s = self.sprite(format!("i{}|{pw}", path.display()), |_| Sprite::image(path, pw));
                     s.draw(&mut out, (x * fw) as i64 - s.w as i64 / 2, (y * fh) as i64 - s.h as i64 / 2, opacity * k);
                 }
-                Kind::Text { text, style, x, y, size, color, backing } => {
+                Kind::Shape { form, x, y, w: sw, h: sh, color, width, fill, n, pinned } => {
+                    let grown = if o.start > 0.0 || t > 0.4 { ((t - o.start) / 0.4).clamp(0.0, 1.0) } else { 1.0 };
+                    let grown = 1.0 - (1.0 - grown).powi(3);
+                    let z = if *pinned { zoom } else { (1.0, 0.0, 0.0) };
+                    let at = |x: f64, y: f64| ((x - z.1) * z.0 * fw, (y - z.2) * z.0 * fh);
+                    let ((x0, y0), (x1, y1)) = (at(*x, *y), at(x + sw, y + sh));
+                    let line = width * fw.min(fh) * z.0;
+                    let fade = ((o.end() - t) / 0.25).clamp(0.0, 1.0);
+                    paint::shape(&mut out, *form, (x0, y0), (x1, y1), line, *fill, grown, fade, *color);
+                    if *form == Form::Step && fade > 0.0 {
+                        let r = (x1 - x0).abs().min((y1 - y0).abs()) / 2.0 * grown;
+                        let dark = color.iter().zip([3, 6, 1]).map(|(c, k)| *c as u32 * k).sum::<u32>() > 1500;
+                        let ink = if dark { [20; 3] } else { [255; 3] };
+                        let look = TextLook { shadow: false, ..Default::default() };
+                        let px = (r * 1.15).max(4.0) as f32;
+                        let s = self.sprite(format!("n{n}{px:.0}{dark}"), |f| Some(f.write(&[(&n.to_string(), ink)], &Style { look: &look, px, max_w: 4000.0, backing: false })));
+                        s.draw(&mut out, ((x0 + x1) / 2.0) as i64 - s.w as i64 / 2, ((y0 + y1) / 2.0) as i64 - s.h as i64 / 2, fade as f32);
+                    }
+                }
+                Kind::Text { text, style, x, y, size, color, backing, look } => {
+                    let tag = *style == TextStyle::LowerThird;
                     let px = (size * fw.min(fh)) as f32;
-                    let s = self.sprite(format!("t{style:?}{px}{color:?}{backing}{w}|{text}"), |f| Some(f.sprite(text, *style, px, w as f32 * 0.9, *color, *backing)));
-                    let slide = ((1.0 - k) * px * 0.25) as i64;
-                    let left = if *style == TextStyle::LowerThird { (x * fw) as i64 } else { (x * fw) as i64 - s.w as i64 / 2 };
-                    s.draw(&mut out, left, (y * fh) as i64 - s.h as i64 / 2 + slide, k);
+                    let since = t - o.start;
+                    let (letters, words) = (text.chars().count(), text.split_whitespace().count());
+                    // Letters to show, as a byte position.
+                    let seen = match look.anim {
+                        Anim::Type => {
+                            let each = (o.dur * 0.6 / letters.max(1) as f64).min(0.045);
+                            text.char_indices().nth((since / each) as usize + 1).map_or(text.len(), |c| c.0)
+                        }
+                        Anim::Words => {
+                            let each = (o.dur * 0.6 / words.max(1) as f64).min(0.22);
+                            let n = (since / each) as usize + 1;
+                            text.split_whitespace().nth(n).map_or(text.len(), |w| w.as_ptr() as usize - text.as_ptr() as usize)
+                        }
+                        _ => text.len(),
+                    };
+                    let key = format!("t{px}{color:?}{backing}{tag}{look:?}{w}{seen}|{text}");
+                    let s = self.sprite(key, |f| {
+                        let look = TextLook { align: if tag && look.align == Align::Middle { Align::Left } else { look.align }, ..look.clone() };
+                        Some(f.write(&[(&text[..seen], *color), (&text[seen..], UNSEEN)], &Style { look: &look, px, max_w: w as f32 * 0.9, backing: *backing }))
+                    });
+                    let left = if tag { x * fw } else { x * fw - s.w as f64 / 2.0 };
+                    let top = y * fh - s.h as f64 / 2.0;
+                    drawn(o.id, [left / fw, top / fh, s.w as f64 / fw, s.h as f64 / fh]);
+                    let out_k = ((o.end() - t) / 0.25).clamp(0.0, 1.0) as f32;
+                    match look.anim {
+                        Anim::None => s.draw(&mut out, left as i64, top as i64, 1.0),
+                        Anim::Fade => s.draw(&mut out, left as i64, top as i64 + ((1.0 - k) * px * 0.25) as i64, k),
+                        Anim::Slide => {
+                            let g = (since / 0.45).clamp(0.0, 1.0);
+                            let e = (1.0 - g).powi(3);
+                            s.draw(&mut out, (left - e * fw * 0.12) as i64, top as i64, (g * 2.0).min(1.0) as f32 * out_k);
+                        }
+                        Anim::Pop => {
+                            let g = (since / 0.4).clamp(0.0, 1.0);
+                            // Shoots a little past its size and settles.
+                            let e = 1.0 + 2.2 * (g - 1.0).powi(3) + 1.2 * (g - 1.0).powi(2);
+                            if g < 1.0 && s.w > 0 {
+                                let m = s.scaled((0.5 + 0.5 * e).max(0.05));
+                                m.draw(&mut out, (left + (s.w as f64 - m.w as f64) / 2.0) as i64, (top + (s.h as f64 - m.h as f64) / 2.0) as i64, (g * 3.0).min(1.0) as f32);
+                            } else {
+                                s.draw(&mut out, left as i64, top as i64, out_k);
+                            }
+                        }
+                        Anim::Type | Anim::Words => s.draw(&mut out, left as i64, top as i64, out_k),
+                    }
                 }
                 _ => {}
             }
         }
+        if p.captions.show {
+            self.captions(p, t, &mut out);
+        }
         let tick = self.tick;
         self.sprites.retain(|_, s| tick - s.1 < 600);
         out
+    }
+
+    fn captions(&mut self, p: &Project, t: f64, out: &mut Yuv) {
+        let c = &p.captions;
+        let single = c.karaoke == Karaoke::Single;
+        let most = if single { 1 } else { c.most };
+        // Worked out again only when the cut or the words change.
+        let words: Vec<usize> = p.media.iter().map(|m| m.words.as_ref().map_or(0, |w| Arc::as_ptr(w) as usize)).collect();
+        if self.lines.as_ref().is_none_or(|l| l.0 != p.clips || l.1 != words || l.2 != most) {
+            self.lines = Some((p.clips.clone(), words, most, crate::captions::lines(p, most)));
+        }
+        let lines = &self.lines.as_ref().unwrap().3;
+        let i = lines.partition_point(|l| l.a <= t);
+        let Some(l) = i.checked_sub(1).map(|i| &lines[i]).filter(|l| t < l.b) else { return };
+        // The word being said, or the last one that was.
+        let now = l.words.partition_point(|w| w.0 <= t).max(1) - 1;
+        let mut spans: Vec<(String, [u8; 3])> = vec![];
+        for (k, w) in l.words.iter().enumerate() {
+            let col = match c.karaoke {
+                Karaoke::Light if k == now => c.accent,
+                Karaoke::Grow if k > now => UNSEEN,
+                Karaoke::Single => c.accent,
+                _ => c.color,
+            };
+            let gap = spans.last().map_or("", |s| crate::captions::gap(&s.0, &w.2));
+            spans.push((format!("{gap}{}", w.2), col));
+        }
+        let (fw, fh) = (out.w as f64, out.h as f64);
+        let px = (c.size * fw.min(fh)) as f32;
+        let (y, look, backing, start) = (c.y, c.look.clone(), c.backing, l.a);
+        let s = self.sprite(format!("c{px}{backing}{look:?}{spans:?}{}", out.w), |f| {
+            let v: Vec<(&str, [u8; 3])> = spans.iter().map(|s| (s.0.as_str(), s.1)).collect();
+            Some(f.write(&v, &Style { look: &look, px, max_w: fw as f32 * 0.86, backing }))
+        });
+        let g = ((t - start) / 0.12).clamp(0.0, 1.0);
+        let (cx, cy) = (fw / 2.0, (y * fh).min(fh - s.h as f64 / 2.0));
+        if single && g < 1.0 && s.w > 0 {
+            let m = s.scaled(0.8 + 0.2 * g);
+            m.draw(out, cx as i64 - m.w as i64 / 2, cy as i64 - m.h as i64 / 2, 1.0);
+        } else {
+            s.draw(out, cx as i64 - s.w as i64 / 2, cy as i64 - s.h as i64 / 2, 1.0);
+        }
     }
 
     fn sprite(&mut self, key: String, make: impl FnOnce(&mut Fonts) -> Option<Sprite>) -> &Sprite {
@@ -433,6 +542,16 @@ fn draw_pointer(p: &Project, track: &mouse::Track, t: f64, speed: f64, out: &mut
         // The pointer dips a little with the button, like a finger on glass.
         let press = if track.down(t) { 0.86 } else { 1.0 };
         paint::pointer(out, track.shape(t), x, y, unit * s.size * press, awake);
+    }
+}
+
+/// Where each text was last drawn, as fractions of the picture, so the editor can frame it exactly.
+pub static DRAWN: Mutex<Vec<(Id, [f64; 4])>> = Mutex::new(vec![]);
+fn drawn(id: Id, r: [f64; 4]) {
+    let mut d = DRAWN.lock().unwrap();
+    match d.iter_mut().find(|d| d.0 == id) {
+        Some(d) => d.1 = r,
+        None => d.push((id, r)),
     }
 }
 

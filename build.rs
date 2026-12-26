@@ -7,8 +7,12 @@ fn main() {
     println!("cargo:rerun-if-changed=native");
     println!("cargo:rerun-if-changed=packaging/zipreel.ico");
     println!("cargo:rerun-if-changed={}", deps.join("lib").display());
+    println!("cargo:rerun-if-changed={}", deps.join("lib/libzrspeech_avx2.a").display());
     if !deps.join("lib/libavcodec.a").exists() {
         panic!("media libraries missing: run scripts/build-deps.sh {os} first");
+    }
+    if !deps.join("lib/libzrspeech_avx2.a").exists() || !root.join("deps/speech/model.bin").exists() {
+        panic!("speech engine missing: run scripts/build-speech.sh {os} first");
     }
     let mut c = cc::Build::new();
     c.file("native/media.c").file("native/scale.c").include(deps.join("include")).opt_level(3).warnings(false);
@@ -27,11 +31,17 @@ fn main() {
         for l in ["va-drm", "va"] {
             println!("cargo:rustc-link-lib=static={l}");
         }
+        for l in ["zrspeech_avx2", "zrspeech_base", "zrstdcxx"] {
+            println!("cargo:rustc-link-lib=static={l}");
+        }
         for l in ["m", "dl", "pthread"] {
             println!("cargo:rustc-link-lib={l}");
         }
     } else {
-        for l in ["mfplat", "mfuuid", "ole32", "strmiids", "uuid", "oleaut32", "shlwapi", "gdi32", "vfw32", "psapi", "bcrypt", "user32", "d3d11", "dxgi", "dxguid"] {
+        for l in ["zrspeech_avx2", "zrspeech_base", "zrstdcxx", "winpthread"] {
+            println!("cargo:rustc-link-lib=static={l}");
+        }
+        for l in ["advapi32", "mfplat", "mfuuid", "ole32", "strmiids", "uuid", "oleaut32", "shlwapi", "gdi32", "vfw32", "psapi", "bcrypt", "user32", "d3d11", "dxgi", "dxguid"] {
             println!("cargo:rustc-link-lib={l}");
         }
         let rc = PathBuf::from(env::var("OUT_DIR").unwrap());

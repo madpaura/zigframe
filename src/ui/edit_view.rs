@@ -76,8 +76,13 @@ impl App {
         egui::CentralPanel::default().frame(egui::Frame::new().fill(BG).inner_margin(12.0)).show(ui, |ui| self.stage_view(ui));
     }
 
-    fn add_overlay(&mut self, dur: f64, kind: Kind) {
+    fn add_overlay(&mut self, dur: f64, mut kind: Kind) {
         let Some(d) = &mut self.doc else { return };
+        if let Kind::Shape { x, y, w, h, pinned: true, .. } = &mut kind {
+            // Put it where it can be seen, also in the middle of a zoom.
+            let z = crate::render::zoom_at(&d.p, d.player.time());
+            (*x, *y, *w, *h) = (*x / z.0 + z.1, *y / z.0 + z.2, *w / z.0, *h / z.0);
+        }
         let len = d.p.main_len();
         let start = d.player.time().min((len - 0.5).max(0.0));
         let dur = dur.min((len - start).max(0.5));
@@ -114,6 +119,9 @@ impl App {
         }
     }
     fn delete(&mut self) {
+        if self.cut_words() {
+            return;
+        }
         let Some(d) = &mut self.doc else { return };
         match d.sel {
             Sel::Clip(id) => {
@@ -234,9 +242,11 @@ impl App {
             b(ui, len > 0.0, "Remove pauses", "Find silent stretches and cut them all at once", "pauses");
             ui.separator();
             b(ui, len > 0.0, "+ Text", "Title, name tag or caption", "text");
+            b(ui, len > 0.0, "+ Shape", "Arrow, box, highlight or step number", "shape");
             b(ui, len > 0.0, "+ Zoom", "Zoom in on part of the screen", "zoom");
             b(ui, len > 0.0, "Mouse", "Follow the mouse, zoom on clicks, pointer size and effects", "mouse");
             b(ui, len > 0.0, "+ Blur", "Hide something private", "blur");
+            b(ui, len > 0.0, "Captions", "Captions, subtitles, and cutting the video by its words", "words");
             b(ui, len > 0.0, "+ Chapter", "Mark a YouTube chapter here (M)", "mark");
             b(ui, true, "+ Media", "Add video, music or a logo", "media");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -264,14 +274,16 @@ impl App {
                     d.pauses = Some(Pauses { sensitivity: 0.4, min_len: 0.7, keep: 0.15, found: vec![], key: None });
                 }
             }
-            "text" => self.add_overlay(4.0, Kind::Text { text: "Your title".into(), style: TextStyle::Title, x: 0.5, y: 0.5, size: 0.1, color: [255; 3], backing: false }),
+            "text" => self.add_overlay(4.0, Kind::Text { text: "Your title".into(), style: TextStyle::Title, x: 0.5, y: 0.5, size: 0.1, color: [255; 3], backing: false, look: TextLook::default() }),
+            "shape" => self.add_overlay(3.0, Kind::Shape { form: Form::Arrow, x: 0.3, y: 0.65, w: 0.15, h: -0.15, color: [255, 64, 64], width: 0.012, fill: false, n: 1, pinned: true }),
             "zoom" => self.add_overlay(4.0, Kind::Zoom { x: 0.5, y: 0.5, scale: 1.8, follow: false }),
             "blur" => self.add_overlay(4.0, Kind::Blur { x: 0.35, y: 0.4, w: 0.3, h: 0.12 }),
             "mark" => self.add_marker(),
-            "mouse" => {
+            "mouse" | "words" => {
                 if let Some(d) = &mut self.doc {
                     (d.sel, d.pauses) = (Sel::None, None);
-                    d.mouse_panel = !d.mouse_panel;
+                    let to = if act == "mouse" { Side::Mouse } else { Side::Words };
+                    d.side = if d.side == to { Side::Project } else { to };
                 }
             }
             "media" => self.pick_files(),
@@ -306,15 +318,21 @@ impl App {
         let at = |x: f64, y: f64| pic.min + vec2(x as f32 * pic.width(), y as f32 * pic.height());
         let atz = |x: f64, y: f64| at((x - z.1) * z.0, (y - z.2) * z.0);
         let mut boxed: Option<(Rect, bool)> = None;
+        // The point that resizes, when it is not the lower right corner.
+        let mut handle: Option<Pos2> = None;
         match d.sel {
             Sel::Overlay(id) => {
                 if let Some(o) = d.p.overlays.iter().find(|o| o.id == id && now >= o.start - 1e-6 && now < o.end()) {
                     match &o.kind {
-                        Kind::Text { x, y, size, style, text, .. } => {
-                            let hh = *size as f32 * pic.width().min(pic.height()) * 0.7 * text.lines().count().max(1) as f32;
-                            let ww = (text.lines().map(|l| l.chars().count()).max().unwrap_or(1) as f32 * *size as f32 * pic.width().min(pic.height()) * 0.3).max(20.0).min(pic.width() * 0.46);
-                            let c = at(*x, *y) + if *style == TextStyle::LowerThird { vec2(ww, 0.0) } else { vec2(0.0, 0.0) };
-                            boxed = Some((Rect::from_center_size(c, vec2(ww * 2.0, hh * 2.0)), false));
+                        Kind::Text { .. } => {
+                            if let Some((_, [x, y, w, h])) = crate::render::DRAWN.lock().unwrap().iter().find(|d| d.0 == id) {
+                                boxed = Some((Rect::from_min_size(at(*x, *y), vec2(*w as f32 * pic.width(), *h as f32 * pic.height())), false));
+                            }
+                        }
+                        Kind::Shape { x, y, w, h, pinned, .. } => {
+                            let (a, b) = if *pinned { (atz(*x, *y), atz(x + w, y + h)) } else { (at(*x, *y), at(x + w, y + h)) };
+                            boxed = Some((Rect::from_two_pos(a, b), true));
+                            handle = Some(b);
                         }
                         Kind::Image { x, y, w, .. } => boxed = Some((Rect::from_center_size(at(*x, *y), vec2(*w as f32 * pic.width(), *w as f32 * pic.width() * 0.6)), true)),
                         Kind::Blur { x, y, w, h } => boxed = Some((Rect::from_min_max(atz(*x, *y), atz(x + w, y + h)), true)),
@@ -343,12 +361,12 @@ impl App {
         if let Some((b, sizable)) = boxed {
             clip.rect_stroke(b, 2.0, Stroke::new(1.5, ACCENT), StrokeKind::Outside);
             if sizable {
-                clip.circle_filled(b.right_bottom(), 6.0, ACCENT);
+                clip.circle_filled(handle.unwrap_or(b.right_bottom()), 6.0, ACCENT);
             }
         }
         if resp.drag_started() {
             if let (Some((b, sizable)), Some(p)) = (boxed, ui.ctx().input(|i| i.pointer.press_origin())) {
-                let size = sizable && p.distance(b.right_bottom()) < 16.0;
+                let size = sizable && p.distance(handle.unwrap_or(b.right_bottom())) < 16.0;
                 if size || b.expand(6.0).contains(p) {
                     d.player.play(false);
                     d.drag = Some(StageDrag { what: if size { Grab::Size } else { Grab::Move }, from: p, origin: d.p.clone() });
@@ -377,6 +395,15 @@ impl App {
                                     (*w, *h) = ((ow + zx).clamp(0.02, 1.0 - ox), (oh + zy).clamp(0.02, 1.0 - oy));
                                 } else {
                                     (*x, *y) = ((ox + zx).clamp(0.0, 1.0 - ow), (oy + zy).clamp(0.0, 1.0 - oh));
+                                }
+                            }
+                            (Kind::Shape { x: ox, y: oy, w: ow, h: oh, pinned, form, .. }, Kind::Shape { x, y, w, h, .. }) => {
+                                let (dx, dy) = if *pinned { (zx, zy) } else { (dx, dy) };
+                                if size {
+                                    let least = if matches!(form, Form::Arrow | Form::Line) { -1.0 } else { 0.01 };
+                                    (*w, *h) = ((ow + dx).clamp(least, 1.0), (oh + dy).clamp(least, 1.0));
+                                } else {
+                                    (*x, *y) = (ox + dx, oy + dy);
                                 }
                             }
                             (Kind::Zoom { x: ox, y: oy, .. }, Kind::Zoom { x, y, .. }) => (*x, *y) = ((ox + zx).clamp(0.0, 1.0), (oy + zy).clamp(0.0, 1.0)),
@@ -418,10 +445,11 @@ impl App {
             return pauses_panel(ui, d);
         }
         if d.sel != Sel::None {
-            d.mouse_panel = false;
-        }
-        if d.mouse_panel {
+            d.words.sel = None;
+        } else if d.side == Side::Mouse {
             return mouse_panel(ui, d);
+        } else if d.side == Side::Words {
+            return self.words_panel(ui);
         }
         let slider = |ui: &mut Ui, l: &str, v: &mut f64, r: std::ops::RangeInclusive<f64>, pct: bool| {
             ui.horizontal(|ui| {
@@ -557,25 +585,26 @@ impl App {
                 }
             }
             Sel::Overlay(id) => {
+                let d_ratio = d.p.aspect.ratio();
+                let steps = d.p.overlays.iter().filter(|o| o.id != id).filter_map(|o| if let Kind::Shape { form: Form::Step, n, .. } = o.kind { Some(n) } else { None }).max().unwrap_or(0);
                 let Some(o) = d.p.overlays.iter_mut().find(|o| o.id == id) else { return d.sel = Sel::None };
                 match &mut o.kind {
-                    Kind::Text { text, style, x, y, size, color, backing } => {
+                    Kind::Text { text, style, x, y, size, color, backing, look } => {
                         ui.label(RichText::new("Text").size(17.0).strong());
                         ui.add(egui::TextEdit::multiline(text).desired_rows(2).desired_width(f32::INFINITY));
-                        let old = *style;
-                        if choice(ui, style, &[(TextStyle::Title, "Title"), (TextStyle::LowerThird, "Name tag"), (TextStyle::Caption, "Caption")]) && old != *style {
+                        if choice(ui, style, &[(TextStyle::Title, "Title"), (TextStyle::LowerThird, "Name tag"), (TextStyle::Caption, "Caption")]) {
                             (*x, *y, *size, *backing) = match style {
                                 TextStyle::Title => (0.5, 0.5, 0.1, false),
                                 TextStyle::LowerThird => (0.06, 0.84, 0.05, true),
                                 TextStyle::Caption => (0.5, 0.9, 0.045, true),
                             };
                         }
-                        slider(ui, "Size", size, 0.02..=0.25, true);
+                        slider(ui, "Size", size, 0.02..=0.4, true);
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("Colour").color(DIM));
+                            side_label(ui, "Colour");
                             ui.color_edit_button_srgb(color);
-                            ui.checkbox(backing, "Dark plate behind");
                         });
+                        text_look(ui, look, backing, &self.fonts, true);
                         ui.label(RichText::new("Drag it on the picture to move it.").small().color(DIM));
                     }
                     Kind::Image { x, y, w, opacity, .. } => {
@@ -591,6 +620,50 @@ impl App {
                         let mut x = *opacity as f64;
                         slider(ui, "Opacity", &mut x, 0.0..=1.0, true);
                         *opacity = x as f32;
+                    }
+                    Kind::Shape { form, x, y, w, h, color, width, fill, n, pinned } => {
+                        ui.label(RichText::new("Shape").size(17.0).strong());
+                        let old = *form;
+                        for row in [[(Form::Arrow, "Arrow"), (Form::Line, "Line"), (Form::Step, "Step")], [(Form::Box, "Box"), (Form::Ellipse, "Ellipse"), (Form::Marker, "Highlight")]] {
+                            choice(ui, form, &row);
+                        }
+                        if old != *form {
+                            // Start each one at a size that makes sense, around the same middle.
+                            let (cx, cy) = (*x + *w / 2.0, *y + *h / 2.0);
+                            let a = d_ratio;
+                            (*w, *h) = match form {
+                                Form::Arrow | Form::Line => (0.15, -0.15),
+                                Form::Box | Form::Ellipse => (0.3, 0.25),
+                                Form::Marker => (0.3, 0.06),
+                                Form::Step => (0.09 / a.max(1.0), 0.09 * a.min(1.0)),
+                            };
+                            (*x, *y) = (cx - *w / 2.0, cy - *h / 2.0);
+                            if *form == Form::Marker && *color == [255, 64, 64] {
+                                *color = [255, 225, 40];
+                            } else if old == Form::Marker && *color == [255, 225, 40] {
+                                *color = [255, 64, 64];
+                            }
+                            if *form == Form::Step {
+                                *n = steps + 1;
+                            }
+                        }
+                        ui.horizontal(|ui| {
+                            side_label(ui, "Colour");
+                            ui.color_edit_button_srgb(color);
+                            if matches!(form, Form::Box | Form::Ellipse) {
+                                ui.checkbox(fill, "Tint inside");
+                            }
+                        });
+                        match form {
+                            Form::Step => drop(ui.horizontal(|ui| {
+                                side_label(ui, "Number");
+                                ui.add(egui::DragValue::new(n).speed(0.1).range(0..=999));
+                            })),
+                            Form::Marker => {}
+                            _ => slider(ui, "Line", width, 0.002..=0.05, true),
+                        }
+                        ui.checkbox(pinned, "Move with the picture when it zooms");
+                        ui.label(RichText::new("Drag it on the picture. The dot changes its size and direction.").small().color(DIM));
                     }
                     Kind::Zoom { scale, follow, .. } => {
                         ui.label(RichText::new("Zoom").size(17.0).strong());
@@ -816,9 +889,64 @@ fn pauses_panel(ui: &mut Ui, d: &mut Doc) {
 }
 
 /// The name in front of a slider, always equally wide so the sliders line up.
-fn side_label(ui: &mut Ui, text: &str) {
+pub(super) fn side_label(ui: &mut Ui, text: &str) {
     ui.allocate_ui_with_layout(vec2(74.0, 20.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
         ui.set_min_width(74.0);
         ui.label(RichText::new(text).color(DIM));
     });
+}
+
+/// Font, outline, plate and animation, for titles and captions alike.
+pub(super) fn text_look(ui: &mut Ui, l: &mut TextLook, backing: &mut bool, fonts: &Mutex<Vec<String>>, title: bool) {
+    ui.horizontal(|ui| {
+        side_label(ui, "Font");
+        egui::ComboBox::from_id_salt("font").selected_text(&l.font).width(150.0).height(340.0).show_ui(ui, |ui| {
+            for f in fonts.lock().unwrap().iter() {
+                ui.selectable_value(&mut l.font, f.clone(), f);
+            }
+        });
+    });
+    ui.horizontal(|ui| {
+        ui.toggle_value(&mut l.bold, "Bold");
+        ui.toggle_value(&mut l.italic, "Italic");
+        ui.toggle_value(&mut l.upper, "CAPITALS");
+    });
+    if title {
+        choice(ui, &mut l.align, &[(Align::Left, "Left"), (Align::Middle, "Middle"), (Align::Right, "Right")]);
+    }
+    let pct = |ui: &mut Ui, name: &str, v: &mut f64, most: f64| {
+        let mut k = *v * 100.0;
+        if ui.add(Slider::new(&mut k, 0.0..=most).max_decimals(0).suffix("%").trailing_fill(true)).on_hover_text(name).changed() {
+            *v = k / 100.0;
+        }
+    };
+    ui.horizontal(|ui| {
+        side_label(ui, "Outline");
+        pct(ui, "Outline", &mut l.outline, 20.0);
+    });
+    if l.outline > 0.0 {
+        ui.horizontal(|ui| {
+            side_label(ui, "");
+            ui.color_edit_button_srgb(&mut l.outline_color);
+        });
+    }
+    ui.horizontal(|ui| {
+        ui.checkbox(backing, "Plate behind");
+        if *backing {
+            ui.color_edit_button_srgb(&mut l.plate);
+        }
+    });
+    if *backing {
+        ui.horizontal(|ui| {
+            side_label(ui, "Strength");
+            pct(ui, "Plate strength", &mut l.plate_alpha, 100.0);
+        });
+    } else {
+        ui.checkbox(&mut l.shadow, "Soft shadow");
+    }
+    if title {
+        heading(ui, "ANIMATION");
+        choice(ui, &mut l.anim, &[(Anim::None, "None"), (Anim::Fade, "Fade"), (Anim::Slide, "Slide")]);
+        choice(ui, &mut l.anim, &[(Anim::Pop, "Pop"), (Anim::Type, "Typing"), (Anim::Words, "Words")]);
+    }
 }

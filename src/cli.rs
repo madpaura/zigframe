@@ -20,6 +20,8 @@ pub fn run(args: &[String]) -> Option<i32> {
         "zoom-clicks" => zoom_clicks(&args[1..]),
         "bench-render" => bench_render(&args[1..]),
         "bench-play" => bench_play(&args[1..]),
+        "captions" => captions(&args[1..]),
+        "listen" => listen(&args[1..]),
         "still" => still(&args[1..]),
         #[cfg(target_os = "linux")]
         c @ ("toggle" | "pause") => send_remote(c),
@@ -30,7 +32,7 @@ pub fn run(args: &[String]) -> Option<i32> {
             Ok(())
         }
         "--help" | "-h" | "help" => {
-            println!("zipreel [project or video]        open the app\nzipreel toggle | pause            start/stop or pause the running app (bind these to a desktop shortcut)\nzipreel install                   add Zipreel to your app menu (Linux)\nzipreel devices                   list screens, cameras, microphones and encoders\nzipreel record --seconds N [--out DIR] [--fps 30|60] [--region X,Y,W,H] [--mic] [--system] [--camera] [--cpu]\nzipreel new PROJECT FILE|RECORDING...   start a project from files\nzipreel export PROJECT OUT.mp4 [--height 1080] [--fps N] [--quality 0-100] [--effort 0-2] [--max-mb N] [--cpu]\nzipreel zoom-clicks PROJECT [SCALE]     zoom in wherever the mouse was clicked\nzipreel still PROJECT SECONDS OUT.png");
+            println!("zipreel [project or video]        open the app\nzipreel toggle | pause            start/stop or pause the running app (bind these to a desktop shortcut)\nzipreel install                   add Zipreel to your app menu (Linux)\nzipreel devices                   list screens, cameras, microphones and encoders\nzipreel record --seconds N [--out DIR] [--fps 30|60] [--region X,Y,W,H] [--mic] [--system] [--camera] [--cpu]\nzipreel new PROJECT FILE|RECORDING...   start a project from files\nzipreel export PROJECT OUT.mp4 [--height 1080] [--fps N] [--quality 0-100] [--effort 0-2] [--max-mb N] [--cpu]\nzipreel zoom-clicks PROJECT [SCALE]     zoom in wherever the mouse was clicked\nzipreel captions PROJECT OUT.srt [--lang en] [--translate]   write down the words and save subtitles\nzipreel still PROJECT SECONDS OUT.png");
             Ok(())
         }
         _ => return None,
@@ -208,6 +210,36 @@ fn bench_render(args: &[String]) -> media::Res<()> {
         .collect();
     v.sort_by(f64::total_cmp);
     println!("{n} frames at {w}x{h}: average {:.2} ms, middle {:.2} ms, slowest 1% {:.2} ms", v.iter().sum::<f64>() / n.max(1) as f64, v[n / 2], v[n * 99 / 100]);
+    Ok(())
+}
+
+fn captions(args: &[String]) -> media::Res<()> {
+    let [file, out, ..] = args else { return Err("usage: zipreel captions PROJECT OUT.srt [--lang en] [--translate]".into()) };
+    let file = PathBuf::from(file);
+    let mut p = Project::load(&file)?;
+    for m in p.media.iter_mut().filter(|m| m.words.is_none()) {
+        let Some(sound) = m.mic_clean.as_ref().or(m.mic.as_ref()).or(m.system.as_ref()) else { continue };
+        let ask = crate::speech::Ask { sound, lang: opt(args, "--lang").unwrap_or("auto"), translate: has(args, "--translate"), model: opt(args, "--model").map(PathBuf::from) };
+        m.words = Some(crate::speech::listen(&ask, &Default::default(), &|_| ())?.into());
+    }
+    p.captions.show = true;
+    p.save(&file)?;
+    let n = crate::captions::lines(&p, 74).len();
+    std::fs::write(out, crate::captions::srt(&p)).map_err(|e| format!("cannot save the subtitles: {e}"))?;
+    println!("{n} captions");
+    Ok(())
+}
+
+/// Prints the words spoken in a 48 kHz stereo sound file.
+fn listen(args: &[String]) -> media::Res<()> {
+    let f = PathBuf::from(args.first().ok_or("usage: zipreel listen SOUND.wav [--lang en] [--translate] [--model FILE]")?);
+    let t = std::time::Instant::now();
+    let ask = crate::speech::Ask { sound: &f, lang: opt(args, "--lang").unwrap_or("auto"), translate: has(args, "--translate"), model: opt(args, "--model").map(PathBuf::from) };
+    let r = crate::speech::listen(&ask, &Default::default(), &|_| ())?;
+    for w in &r.words {
+        println!("{:7.2} {:7.2} {}", w.a, w.b, w.text);
+    }
+    eprintln!("{} words, language {}, {:.1} s", r.words.len(), r.lang, t.elapsed().as_secs_f64());
     Ok(())
 }
 

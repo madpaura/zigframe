@@ -106,4 +106,5 @@ if [ ! -f "$PFX/lib/libavcodec.a" ]; then
     --extra-cflags="-I$PFX/include" --extra-ldflags="-L$PFX/lib" --pkg-config-flags=--static "${FF[@]}"
   make -j"$JOBS" && make install
 fi
+"$ROOT/scripts/build-speech.sh" "$T"
 echo "deps ready in $PFX"

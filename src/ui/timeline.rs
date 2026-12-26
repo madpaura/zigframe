@@ -392,6 +392,14 @@ fn paint_overlay(p: &egui::Painter, proj: &Project, o: &Overlay, r: Rect, vis: R
     let label = match &o.kind {
         Kind::Text { text, .. } => text.lines().next().unwrap_or("").to_string(),
         Kind::Image { path, .. } => path.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+        Kind::Shape { form, n, .. } => match form {
+            Form::Arrow => "Arrow".into(),
+            Form::Line => "Line".into(),
+            Form::Box => "Box".into(),
+            Form::Ellipse => "Ellipse".into(),
+            Form::Marker => "Highlight".into(),
+            Form::Step => format!("Step {n}"),
+        },
         Kind::Zoom { scale, follow, .. } => format!("{} {:.0}%", if *follow { "Follow mouse" } else { "Zoom" }, scale * 100.0),
         Kind::Blur { .. } => "Blur".into(),
         Kind::Audio { media, src_in, volume, .. } => {

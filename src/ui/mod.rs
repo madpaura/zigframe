@@ -1,5 +1,6 @@
 //! The window: record page, edit page, and everything that ties them together.
 mod edit_view;
+mod words_view;
 mod export_view;
 mod record_view;
 mod theme;
@@ -68,6 +69,13 @@ enum Sel {
     Clip(Id),
     Overlay(Id),
 }
+/// What the right side shows while nothing is selected.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Side {
+    Project,
+    Mouse,
+    Words,
+}
 /// An open project.
 struct Doc {
     p: Project,
@@ -83,12 +91,13 @@ struct Doc {
     tl: timeline::View,
     drag: Option<edit_view::StageDrag>,
     pauses: Option<edit_view::Pauses>,
-    mouse_panel: bool,
+    side: Side,
+    words: words_view::Words,
 }
 impl Doc {
     fn new(p: Project, file: PathBuf, ctx: &Context) -> Doc {
         let player = Player::new(Arc::new(p.clone()), ctx.clone());
-        Doc { committed: p.clone(), sent: p.clone(), file, undo: vec![], redo: vec![], quiet_since: Instant::now(), sel: Sel::None, player, tex: None, tl: Default::default(), drag: None, pauses: None, mouse_panel: false, p }
+        Doc { committed: p.clone(), sent: p.clone(), file, undo: vec![], redo: vec![], quiet_since: Instant::now(), sel: Sel::None, player, tex: None, tl: Default::default(), drag: None, pauses: None, side: Side::Project, words: Default::default(), p }
     }
     /// Imported sound and other working files of this project.
     fn cache(&self) -> PathBuf {
@@ -129,6 +138,8 @@ pub struct App {
     jobs: Vec<Job>,
     toast: Option<(String, bool, Instant)>,
     export: Option<export_view::Dialog>,
+    /// Font names on this computer; filled in the background.
+    fonts: Arc<Mutex<Vec<String>>>,
     remote: Receiver<Remote>,
     _keys: Option<global_hotkey::GlobalHotKeyManager>,
     keys_ok: bool,
@@ -210,6 +221,7 @@ impl App {
             jobs: vec![],
             toast: None,
             export: None,
+            fonts: { let f: Arc<Mutex<Vec<String>>> = Default::default(); let g = f.clone(); std::thread::spawn(move || { let v = crate::text::Fonts::families(); *g.lock().unwrap() = v; }); f },
             remote,
             _keys: keys,
             keys_ok,

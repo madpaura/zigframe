@@ -2,6 +2,7 @@
 mod audio;
 #[cfg(target_os = "linux")]
 mod bundled;
+mod captions;
 mod capture;
 mod export;
 mod media;
@@ -14,6 +15,7 @@ mod record;
 mod render;
 mod scale;
 mod settings;
+mod speech;
 mod text;
 mod ui;
 mod wave;

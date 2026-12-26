@@ -26,6 +26,9 @@ impl Wave {
         let frames = (map.len() - 44) / 4;
         Ok(Wave { map, frames, peaks: OnceLock::new() })
     }
+    pub fn len(&self) -> usize {
+        self.frames
+    }
     #[inline]
     pub fn at(&self, i: i64) -> [f32; 2] {
         if i < 0 || i as usize >= self.frames {
