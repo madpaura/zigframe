@@ -448,7 +448,8 @@ ZrEnc *zr_enc_open(const char *path, const ZrEncOpts *o, char *err, int errlen) 
         e->v->hw_frames_ctx = fr;
         e->v->pix_fmt = AV_PIX_FMT_VAAPI;
         av_dict_set(&opt, "rc_mode", cap > 0 ? "VBR" : "CQP", 0);
-        if (cap <= 0) e->v->global_quality = gq;
+        // Measured on Intel graphics: H.264 looks like x264 three steps up, at three quarters of the size.
+        if (cap <= 0) e->v->global_quality = hevc || av1 || o->realtime ? gq : gq + 3;
         e->v->max_b_frames = 0;
     }
     if ((r = avcodec_open2(e->v, c, &opt)) < 0) { what = "encoder failed to start"; goto fail; }
