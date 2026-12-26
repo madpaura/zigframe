@@ -55,6 +55,19 @@ impl Targets {
     }
 }
 
+/// The bar with the recording controls, in desktop pixels, while it is on the screen.
+static BAR: std::sync::Mutex<(bool, Area)> = std::sync::Mutex::new((false, Area { x: 0, y: 0, w: 0, h: 0 }));
+pub fn show_bar(on: bool) {
+    BAR.lock().unwrap().0 = on;
+}
+pub fn set_bar_rect(a: Area) {
+    BAR.lock().unwrap().1 = a;
+}
+pub fn bar() -> Option<Area> {
+    let b = *BAR.lock().unwrap();
+    Some(b.1).filter(|a| b.0 && a.w > 0)
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Shot<'a> {
     pub w: usize,

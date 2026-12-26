@@ -1,9 +1,8 @@
 //! Voice-over, sound effects and the sound mix.
-use super::edit_view::side_label;
 use super::*;
 use crate::record::Take;
 use crate::sounds;
-use egui::{RichText, Slider, Ui};
+use egui::{RichText, Ui};
 
 /// A voice-over on its way.
 pub enum Voice {
@@ -120,7 +119,7 @@ impl App {
                         }
                     }
                 });
-                let _ = d.p.save(&d.file);
+                let _ = d.keep();
             }))
         });
     }
@@ -153,8 +152,8 @@ impl App {
     }
 
     pub(super) fn sound_panel(&mut self, ui: &mut Ui) {
-        ui.label(RichText::new("Sound").size(17.0).strong());
-        heading(ui, "RECORD YOUR VOICE");
+        title(ui, icons::AUDIO_LINES, "Sound");
+        heading(ui, "Record your voice");
         let mut act = 0;
         let mut effect = None;
         let Some(d) = &mut self.doc else { return };
@@ -168,8 +167,8 @@ impl App {
                         ui.selectable_value(&mut self.set.mic_id, m.id.clone(), &m.name);
                     }
                 });
-                ui.label(RichText::new("The video plays from the playhead while you speak. Wear headphones, or your microphone hears it too.").small().color(DIM));
-                if primary(ui, "Start speaking").clicked() {
+                note(ui, "The video plays from the playhead while you speak. Wear headphones, or your microphone hears it too.");
+                if primary_icon(ui, icons::MIC, "Start speaking").clicked() {
                     act = 1;
                 }
             }
@@ -178,55 +177,50 @@ impl App {
                 ui.label("Opening the microphone…");
             })),
             Some(Voice::Running { take, .. }) => {
-                ui.label(RichText::new(format!("Recording  {}", clock(take.clock.now()))).strong().color(ACCENT));
+                ui.label(RichText::new(format!("Recording  {}", clock(take.clock.now()))).strong().color(BAD));
                 meter(ui, take.level());
                 ui.horizontal(|ui| {
-                    if primary(ui, "Stop").clicked() {
+                    if primary_icon(ui, icons::SQUARE, "Stop").clicked() {
                         act = 2;
                     }
-                    if ui.button("Throw away").clicked() {
+                    if button(ui, icons::TRASH_2, "Throw away").clicked() {
                         act = 3;
                     }
                 });
             }
         }
-        heading(ui, "SOUND EFFECTS");
+        heading(ui, "Sound effects");
         ui.horizontal_wrapped(|ui| {
             for n in sounds::LIBRARY {
-                if ui.button(n).on_hover_text("Add it at the playhead").clicked() {
+                if button(ui, icons::MUSIC_2, n).on_hover_text("Add it at the playhead").clicked() {
                     effect = Some(n);
                 }
             }
         });
-        ui.horizontal(|ui| {
-            if ui.button("Add music or a sound file").clicked() {
-                act = 4;
-            }
-        });
-        heading(ui, "LEVELS");
+        if wide_button(ui, icons::MUSIC, "Add music or a sound file").clicked() {
+            act = 4;
+        }
+        heading(ui, "Levels");
         let m = &mut d.p.mix;
         let row = |ui: &mut Ui, l: &str, v: &mut f32, most: f64| {
-            let mut k = *v as f64 * 100.0;
-            ui.horizontal(|ui| {
-                side_label(ui, l);
-                if ui.add(Slider::new(&mut k, 0.0..=most).max_decimals(0).suffix("%").trailing_fill(true)).changed() {
-                    *v = (k / 100.0) as f32;
-                }
-            });
+            let mut k = *v as f64;
+            if slide(ui, l, &mut k, 0.0..=most, Unit::Percent) {
+                *v = k as f32;
+            }
         };
-        row(ui, "Voice", &mut m.mic, 200.0);
-        row(ui, "Computer", &mut m.system, 200.0);
-        heading(ui, "VOICE");
-        ui.checkbox(&mut m.denoise, "Remove background noise");
-        if ui.checkbox(&mut m.echo, "Remove the echo of the room").changed() && m.echo {
+        row(ui, "Voice", &mut m.mic, 2.0);
+        row(ui, "Computer", &mut m.system, 2.0);
+        heading(ui, "Your voice");
+        toggle(ui, &mut m.denoise, "Remove background noise");
+        if toggle(ui, &mut m.echo, "Remove the echo of the room").changed() && m.echo {
             act = 5;
         }
-        row(ui, "Even out", &mut m.level, 100.0);
+        row(ui, "Even out", &mut m.level, 1.0);
         for (l, v) in ["Low", "Middle", "High"].iter().zip(&mut m.eq) {
-            ui.horizontal(|ui| {
-                side_label(ui, l);
-                ui.add(Slider::new(v, -12.0..=12.0).max_decimals(0).suffix(" dB").trailing_fill(true));
-            });
+            let mut k = *v as f64;
+            if slide(ui, l, &mut k, -12.0..=12.0, Unit::Plain) {
+                *v = k as f32;
+            }
         }
         ui.horizontal(|ui| {
             for (l, eq, k) in [("Warm", [3.0, 0.0, -1.0], 0.3), ("Clear", [-2.0, 3.0, 2.0], 0.4), ("Radio", [3.0, 4.0, 1.0], 0.8), ("Off", [0.0; 3], 0.0)] {
@@ -235,8 +229,8 @@ impl App {
                 }
             }
         });
-        heading(ui, "EXPORT");
-        ui.checkbox(&mut m.loudness, "Match YouTube loudness");
+        heading(ui, "Export");
+        toggle(ui, &mut m.loudness, "Match YouTube loudness");
         match act {
             1 => self.begin_voice(),
             2 => self.end_voice(true),

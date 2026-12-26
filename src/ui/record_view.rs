@@ -49,35 +49,48 @@ fn image(f: &Yuv) -> ColorImage {
     ColorImage::new([f.w, f.h], f.to_rgba().chunks_exact(4).map(|c| Color32::from_rgb(c[0], c[1], c[2])).collect())
 }
 
+/// Name and picture of a project on the list.
+fn about(f: &Path) -> (String, PathBuf) {
+    let dir = f.parent().unwrap_or(f);
+    let draft = saving::draft(f);
+    let p = Project::load(if draft.exists() { &draft } else { f }).ok();
+    let own = if f.file_name().is_some_and(|n| n == "project.zipreel") { dir.file_name() } else { f.file_stem() }.unwrap_or_default().to_string_lossy().into_owned();
+    let name = p.as_ref().map(|p| p.name.trim().to_string()).filter(|n| !n.is_empty()).unwrap_or(own);
+    let video = p.and_then(|p| p.clips.first().and_then(|c| p.media(c.media)).and_then(|m| m.video.clone().or(m.camera.clone())));
+    (name, video.unwrap_or(dir.join("screen.mkv")))
+}
+
 impl App {
     pub(super) fn record_page(&mut self, ui: &mut Ui) {
         // Notice devices that were plugged in meanwhile.
         if self.looked.elapsed() > Duration::from_secs(4) && ui.ctx().input(|i| i.focused) {
             self.look();
         }
+        let p = pal();
         ui.ctx().request_repaint_after(Duration::from_millis(if self.set.mic || self.set.system { 60 } else { 1000 }));
-        egui::Panel::right("rec-set").exact_size(330.0).frame(egui::Frame::new().fill(PANEL).inner_margin(16.0)).show(ui, |ui| {
-            egui::Panel::bottom("rec-go").exact_size(84.0).show_separator_line(false).frame(egui::Frame::new().fill(PANEL)).show(ui, |ui| {
-                ui.add_space(10.0);
-                let b = egui::Button::new(RichText::new("●  Start recording").size(16.0).strong().color(Color32::WHITE)).fill(ACCENT).corner_radius(10);
-                if ui.add_sized([ui.available_width(), 46.0], b).clicked() {
-                    self.begin();
+        egui::Panel::right("rec-set").exact_size(348.0).frame(egui::Frame::new().fill(p.panel)).show(ui, |ui| {
+            egui::Panel::bottom("rec-go").exact_size(100.0).show_separator_line(false).frame(egui::Frame::new().fill(p.panel).inner_margin(egui::Margin::symmetric(16, 8))).show(ui, |ui| {
+                let b = egui::Button::new((icon(icons::CIRCLE_DOT, 19.0).color(p.on), RichText::new("Start recording").size(16.0).strong().color(p.on))).fill(p.accent).corner_radius(12);
+                if ui.add_sized([ui.available_width(), 48.0], b).clicked() {
+                    if self.set.join { self.begin() } else { self.leave(saving::Then::Record) }
                 }
-                let hint = if self.keys_ok { "Ctrl+Alt+R starts and stops, P pauses, A draws" } else { "" };
-                ui.vertical_centered(|ui| ui.label(RichText::new(hint).small().color(DIM)));
+                let hint = if self.keys_ok { "Ctrl+Alt+R starts and stops from any app" } else { "" };
+                ui.vertical_centered(|ui| ui.label(RichText::new(hint).small().color(p.dim)));
             });
-            egui::ScrollArea::vertical().show(ui, |ui| self.record_options(ui));
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                egui::Frame::new().inner_margin(egui::Margin { left: 16, right: 16, top: 12, bottom: 8 }).show(ui, |ui| self.record_options(ui));
+            });
         });
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(BG).inner_margin(20.0)).show(ui, |ui| {
-            let recent_h = if self.set.recent.is_empty() { 60.0 } else { 150.0 };
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(p.bg).inner_margin(20.0)).show(ui, |ui| {
+            let recent_h = if self.set.recent.is_empty() { 70.0 } else { 172.0 };
             let h = (ui.available_height() - recent_h).max(160.0);
             let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
             self.stage(ui, r);
-            ui.add_space(12.0);
+            ui.add_space(10.0);
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Recent").size(15.0).strong());
+                ui.label(RichText::new("Your videos").size(15.0).strong());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("Open files…").on_hover_text("Edit a video you already have").clicked() {
+                    if button(ui, icons::FOLDER_OPEN, "Open a file").on_hover_text("Edit a video you already have").clicked() {
                         self.pick_files();
                     }
                 });
@@ -87,13 +100,13 @@ impl App {
     }
 
     fn record_options(&mut self, ui: &mut Ui) {
-        heading(ui, "WHAT TO RECORD");
+        heading(ui, "What to record");
+        let w = ui.available_width() - 12.0;
         if self.found.targets.system_picker {
-            ui.label(RichText::new("Your desktop asks which screen or window to share when you start.").color(DIM));
-            ui.checkbox(&mut self.set.remember_share, "Remember my choice");
+            ui.label(RichText::new("Your desktop asks which screen or window to share when you start.").color(pal().dim));
+            toggle(ui, &mut self.set.remember_share, "Remember my choice");
         } else {
-            choice(ui, &mut self.set.source, &[(Source::Screen, "Screen"), (Source::Window, "Window"), (Source::Area, "Area")]);
-            let w = ui.available_width() - 16.0;
+            choice_icons(ui, &mut self.set.source, &[(Source::Screen, icons::MONITOR, "Screen"), (Source::Window, icons::APP_WINDOW, "Window"), (Source::Area, icons::SQUARE_DASHED_MOUSE_POINTER, "Area")]);
             match self.set.source {
                 Source::Screen => {
                     let m = &self.found.targets.monitors;
@@ -109,163 +122,183 @@ impl App {
                 }
                 Source::Window => {
                     let v = &self.found.targets.windows;
-                    let short = |s: &str| if s.chars().count() > 38 { s.chars().take(37).collect::<String>() + "…" } else { s.to_string() };
+                    let short = |s: &str| if s.chars().count() > 40 { s.chars().take(39).collect::<String>() + "…" } else { s.to_string() };
                     let cur = self.window.and_then(|i| v.get(i)).map(|x| short(&x.title)).unwrap_or("Choose a window".into());
                     egui::ComboBox::from_id_salt("win").width(w).selected_text(cur).show_ui(ui, |ui| {
                         for (i, x) in v.iter().enumerate() {
                             ui.selectable_value(&mut self.window, Some(i), short(&x.title));
                         }
                     });
-                    ui.label(RichText::new("Keep the window in place while recording.").small().color(DIM));
+                    note(ui, "Keep the window in place while recording.");
                 }
-                Source::Area => {
-                    let t = self.set.area.map(|a| format!("{} × {}", a.w, a.h)).unwrap_or("Drag on the picture to choose".into());
-                    ui.label(RichText::new(t).color(DIM));
-                }
+                Source::Area => note(ui, self.set.area.map(|a| format!("{} × {}. Drag on the picture to change it.", a.w, a.h)).unwrap_or("Drag on the picture to choose.".into())),
             }
         }
-        ui.add_space(4.0);
-        let row = |ui: &mut Ui, s: &str, on: &mut bool| {
+        // One card for each thing that can be recorded along with the screen.
+        let card = |ui: &mut Ui, f: &mut dyn FnMut(&mut Ui)| {
+            egui::Frame::new().fill(pal().raised.gamma_multiply(0.75)).corner_radius(10).inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                f(ui)
+            });
+        };
+        let head = |ui: &mut Ui, on: &mut bool, yes: &str, no: &str, s: &str| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new(s).strong());
+                ui.label(icon(if *on { yes } else { no }, 18.0).color(if *on { pal().accent } else { pal().dim }));
+                ui.label(RichText::new(s).size(13.5).strong());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| switch(ui, on));
             });
         };
         let err = |ui: &mut Ui, e: Option<String>| {
             if let Some(e) = e {
-                ui.label(RichText::new(e).small().color(ACCENT));
+                ui.label(RichText::new(e).small().color(BAD));
             }
         };
-        ui.separator();
-        row(ui, "Microphone", &mut self.set.mic);
-        if self.set.mic {
-            let a = &self.found.audio;
-            let cur = a.mics.iter().find(|m| m.id == self.set.mic_id).or(a.mics.iter().find(|m| m.id == a.default_mic));
-            egui::ComboBox::from_id_salt("mic").width(ui.available_width() - 16.0).selected_text(cur.map(|m| m.name.as_str()).unwrap_or("Default microphone")).truncate().show_ui(ui, |ui| {
-                ui.selectable_value(&mut self.set.mic_id, String::new(), "Default microphone");
-                for m in &a.mics {
-                    ui.selectable_value(&mut self.set.mic_id, m.id.clone(), &m.name);
+        heading(ui, "Along with it");
+        card(ui, &mut |ui| {
+            head(ui, &mut self.set.mic, icons::MIC, icons::MIC_OFF, "Microphone");
+            if self.set.mic {
+                let a = &self.found.audio;
+                let cur = a.mics.iter().find(|m| m.id == self.set.mic_id).or(a.mics.iter().find(|m| m.id == a.default_mic));
+                egui::ComboBox::from_id_salt("mic").width(ui.available_width() - 12.0).selected_text(cur.map(|m| m.name.as_str()).unwrap_or("Default microphone")).truncate().show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.set.mic_id, String::new(), "Default microphone");
+                    for m in &a.mics {
+                        ui.selectable_value(&mut self.set.mic_id, m.id.clone(), &m.name);
+                    }
+                });
+                if let Some((_, i)) = &self.mic {
+                    meter(ui, i.level());
+                    err(ui, i.error());
                 }
-            });
-            if let Some((_, i)) = &self.mic {
+            }
+        });
+        card(ui, &mut |ui| {
+            head(ui, &mut self.set.system, icons::VOLUME_2, icons::VOLUME_X, "Computer sound");
+            if let (true, Some(i)) = (self.set.system, &self.system) {
                 meter(ui, i.level());
                 err(ui, i.error());
             }
-        }
-        ui.separator();
-        row(ui, "Computer sound", &mut self.set.system);
-        if let (true, Some(i)) = (self.set.system, &self.system) {
-            meter(ui, i.level());
-            err(ui, i.error());
-        }
-        ui.separator();
-        row(ui, "Camera", &mut self.set.camera);
-        if self.set.camera {
-            let c = &self.found.cameras;
-            if c.is_empty() {
-                ui.label(RichText::new("No camera found").color(DIM));
-            } else {
-                let cur = c.iter().find(|x| x.0 == self.set.camera_id).unwrap_or(&c[0]).1.clone();
-                egui::ComboBox::from_id_salt("cam").width(ui.available_width() - 16.0).selected_text(cur).truncate().show_ui(ui, |ui| {
-                    for x in c {
-                        ui.selectable_value(&mut self.set.camera_id, x.0.clone(), &x.1);
-                    }
-                });
-            }
-            let mut gone = None;
-            for (k, id) in self.set.more_cameras.iter_mut().enumerate() {
-                ui.horizontal(|ui| {
-                    let cur = c.iter().find(|x| x.0 == *id).map(|x| x.1.as_str()).unwrap_or("Not connected");
-                    egui::ComboBox::from_id_salt(("cam", k)).width(ui.available_width() - 62.0).selected_text(cur).truncate().show_ui(ui, |ui| {
-                        for x in c {
-                            ui.selectable_value(id, x.0.clone(), &x.1);
-                        }
-                    });
-                    if ui.small_button("x").clicked() {
-                        gone = Some(k);
-                    }
-                });
-            }
-            if let Some(k) = gone {
-                self.set.more_cameras.remove(k);
-            }
-            let free = c.iter().find(|x| !self.cameras.iter().any(|y| y.0 == x.0) && !self.set.more_cameras.contains(&x.0)).map(|x| x.0.clone());
-            if let Some(id) = free.filter(|_| !self.cameras.is_empty()) {
-                if ui.small_button("Add another camera").on_hover_text("Both record at the same time. Choose between them in the editor.").clicked() {
-                    self.set.more_cameras.push(id);
+        });
+        card(ui, &mut |ui| {
+            head(ui, &mut self.set.camera, icons::CAMERA, icons::CAMERA_OFF, "Camera");
+            if self.set.camera {
+                self.camera_choice(ui);
+                for x in &self.cameras {
+                    err(ui, x.1.error.lock().unwrap().clone());
                 }
             }
-            for x in &self.cameras {
-                err(ui, x.1.error.lock().unwrap().clone());
+        });
+        heading(ui, "Afterwards");
+        ui.horizontal(|ui| {
+            side_label(ui, "Theme");
+            egui::ComboBox::from_id_salt("rec-theme").selected_text(self.set.style.as_deref().unwrap_or("No theme")).width(ui.available_width() - 12.0).height(320.0).show_ui(ui, |ui| {
+                ui.selectable_value(&mut self.set.style, None, "No theme");
+                for t in &self.themes {
+                    ui.selectable_value(&mut self.set.style, Some(t.name.clone()), &t.name);
+                }
+            });
+        });
+        let picker = self.found.targets.system_picker;
+        if !picker {
+            toggle(ui, &mut self.set.auto_zoom, "Zoom in on clicks").on_hover_text("Adds zooms that follow the mouse. You can change or remove them in the editor.");
+        }
+        if let Some(d) = &self.doc {
+            choice(ui, &mut self.set.join, &[(false, "New project"), (true, "Add to the open one")]);
+            if self.set.join {
+                note(ui, format!("It lands at the end of {}.", d.p.name));
             }
         }
-        ui.separator();
-        heading(ui, "OPTIONS");
+        heading(ui, "Recording");
         choice(ui, &mut self.set.fps, &[(30, "30 fps"), (60, "60 fps")]);
-        ui.checkbox(&mut self.set.cursor, "Show mouse pointer");
-        if !self.found.targets.system_picker {
-            ui.checkbox(&mut self.set.auto_zoom, "Zoom in on clicks").on_hover_text("Adds zooms that follow the mouse. You can change or remove them in the editor.");
+        toggle(ui, &mut self.set.cursor, "Show the mouse pointer");
+        if !picker {
+            toggle(ui, &mut self.set.keys, "Show the shortcuts I press").on_hover_text("Ctrl+C, F5, Enter and the like appear in the video. What you type is never written down.");
+            toggle(ui, &mut self.set.countdown, "3 second countdown");
         }
-        if !self.found.targets.system_picker {
-            ui.checkbox(&mut self.set.keys, "Show the shortcuts I press").on_hover_text("Ctrl+C, F5, Enter and the like appear in the video. What you type is never written down.");
-        }
-        if !self.found.targets.system_picker {
-            ui.checkbox(&mut self.set.countdown, "3 second countdown");
-        }
-        heading(ui, "TIMER");
-        let mut at = self.set.start_at.is_some();
-        ui.horizontal(|ui| {
-            if ui.checkbox(&mut at, "Start at").changed() {
+        item_view::fold(ui, "Timer", self.set.start_at.is_some() || self.set.stop_after.is_some(), |ui| {
+            let mut at = self.set.start_at.is_some();
+            if toggle(ui, &mut at, "Start by itself").changed() {
                 use chrono::Timelike;
                 let n = chrono::Local::now();
                 // The next full five minutes.
                 self.set.start_at = at.then(|| ((n.hour() * 60 + n.minute()) / 5 + 1) * 5 % 1440);
             }
             if let Some(m) = &mut self.set.start_at {
-                let (mut h, mut min) = (*m / 60, *m % 60);
-                ui.add(egui::DragValue::new(&mut h).range(0..=23).speed(0.1).custom_formatter(|v, _| format!("{v:02.0}")));
-                ui.label(":");
-                ui.add(egui::DragValue::new(&mut min).range(0..=59).speed(0.2).custom_formatter(|v, _| format!("{v:02.0}")));
-                *m = h * 60 + min;
+                ui.horizontal(|ui| {
+                    side_label(ui, "At");
+                    let (mut h, mut min) = (*m / 60, *m % 60);
+                    ui.add(egui::DragValue::new(&mut h).range(0..=23).speed(0.1).custom_formatter(|v, _| format!("{v:02.0}")));
+                    ui.label(":");
+                    ui.add(egui::DragValue::new(&mut min).range(0..=59).speed(0.2).custom_formatter(|v, _| format!("{v:02.0}")));
+                    *m = h * 60 + min;
+                });
             }
-        });
-        ui.horizontal(|ui| {
             let mut on = self.set.stop_after.is_some();
-            if ui.checkbox(&mut on, "Stop after").changed() {
+            if toggle(ui, &mut on, "Stop by itself").changed() {
                 self.set.stop_after = on.then_some(10);
             }
             if let Some(m) = &mut self.set.stop_after {
-                ui.add(egui::DragValue::new(m).range(1..=1440).speed(0.2).suffix(" min"));
+                ui.horizontal(|ui| {
+                    side_label(ui, "After");
+                    ui.add(egui::DragValue::new(m).range(1..=1440).speed(0.2).suffix(" min"));
+                });
             }
         });
-        heading(ui, "NOTES");
+        ui.add_space(6.0);
+        if wide_button(ui, icons::STICKY_NOTE, "Open my notes").on_hover_text(if cfg!(windows) { "A window for your script. It does not show up in the recording." } else { "A window for your script. Linux cannot hide it from recordings, so keep it on another screen or outside the area." }).clicked() {
+            self.helper(&["--notes"]);
+        }
+        if !capture::bar_hidden() && self.set.bar {
+            toggle(ui, &mut self.set.bar_seen, "Always show the control bar");
+            note(ui, "This desktop cannot leave the bar out of the video. When this is off, the bar steps aside if it would be in the picture, and Ctrl+Alt+R stops the recording.");
+        }
         ui.horizontal(|ui| {
-            if ui.button("Open my notes").clicked() {
-                self.helper(&["--notes"]);
+            if icon_button(ui, icons::FOLDER, "Change the folder").clicked() {
+                self.pick_folder();
             }
+            ui.add(egui::Label::new(RichText::new(self.set.folder.display().to_string()).small().color(pal().dim)).truncate());
         });
-        ui.label(RichText::new(if cfg!(windows) { "A window for your script. It does not show up in the recording." } else { "A window for your script. Linux cannot hide a window from recordings, so keep it on another screen or outside the area." }).small().color(DIM));
-        ui.add_space(4.0);
-        self.card_view(ui);
-        ui.horizontal(|ui| {
-            ui.add(egui::Label::new(RichText::new(format!("Saves to {}", self.set.folder.display())).small().color(DIM)).truncate());
-        });
-        if ui.small_button("Change folder").clicked() {
-            self.job("Choosing folder", |_| {
-                let f = rfd::FileDialog::new().pick_folder();
-                Ok(Box::new(move |a: &mut App| {
-                    if let Some(f) = f {
-                        a.set.folder = f;
-                    }
-                }))
+    }
+    fn camera_choice(&mut self, ui: &mut Ui) {
+        let c = &self.found.cameras;
+        if c.is_empty() {
+            ui.label(RichText::new("No camera found").color(pal().dim));
+        } else {
+            let cur = c.iter().find(|x| x.0 == self.set.camera_id).unwrap_or(&c[0]).1.clone();
+            egui::ComboBox::from_id_salt("cam").width(ui.available_width() - 16.0).selected_text(cur).truncate().show_ui(ui, |ui| {
+                for x in c {
+                    ui.selectable_value(&mut self.set.camera_id, x.0.clone(), &x.1);
+                }
             });
+        }
+        let mut gone = None;
+        for (k, id) in self.set.more_cameras.iter_mut().enumerate() {
+            ui.horizontal(|ui| {
+                let cur = c.iter().find(|x| x.0 == *id).map(|x| x.1.as_str()).unwrap_or("Not connected");
+                egui::ComboBox::from_id_salt(("cam", k)).width(ui.available_width() - 62.0).selected_text(cur).truncate().show_ui(ui, |ui| {
+                    for x in c {
+                        ui.selectable_value(id, x.0.clone(), &x.1);
+                    }
+                });
+                if icon_button(ui, icons::X, "Leave it out").clicked() {
+                    gone = Some(k);
+                }
+            });
+        }
+        if let Some(k) = gone {
+            self.set.more_cameras.remove(k);
+        }
+        let free = c.iter().find(|x| !self.cameras.iter().any(|y| y.0 == x.0) && !self.set.more_cameras.contains(&x.0)).map(|x| x.0.clone());
+        if let Some(id) = free.filter(|_| !self.cameras.is_empty()) {
+            if button(ui, icons::PLUS, "Another camera").on_hover_text("Both record at the same time. Choose between them in the editor.").clicked() {
+                self.set.more_cameras.push(id);
+            }
         }
     }
 
     /// The big picture: desktop, chosen area and camera.
     fn stage(&mut self, ui: &mut Ui, r: Rect) {
         let p = ui.painter_at(r);
-        p.rect_filled(r, 10.0, Color32::from_rgb(10, 11, 13));
+        p.rect_filled(r, 10.0, pal().deep);
         let t = self.found.targets.clone();
         let mon = t.monitors.get(self.set.monitor).or(t.monitors.first()).map(|m| m.area);
         let view = match self.set.source {
@@ -291,7 +324,7 @@ impl App {
                 self.pick_area(ui, pic, a, k);
             }
         } else {
-            p.text(r.center(), egui::Align2::CENTER_CENTER, "Press Start, then pick what to share", egui::FontId::proportional(15.0), DIM);
+            p.text(r.center(), egui::Align2::CENTER_CENTER, "Press Start, then pick what to share", egui::FontId::proportional(15.0), pal().dim);
         }
         for (n, c) in self.cameras.iter().enumerate() {
             if let Some(f) = c.1.latest.lock().unwrap().take() {
@@ -337,139 +370,67 @@ impl App {
             for z in [Rect::from_min_max(pic.min, pos2(pic.right(), q.top())), Rect::from_min_max(pos2(pic.left(), q.bottom()), pic.max), Rect::from_min_max(pos2(pic.left(), q.top()), q.left_bottom()), Rect::from_min_max(q.right_top(), pos2(pic.right(), q.bottom()))] {
                 p.rect_filled(z, 0.0, shade);
             }
-            p.rect_stroke(q, 0.0, Stroke::new(2.0, ACCENT), StrokeKind::Inside);
+            p.rect_stroke(q, 0.0, Stroke::new(2.0, pal().accent), StrokeKind::Inside);
         }
     }
 
     fn recent(&mut self, ui: &mut Ui) {
         if self.set.recent.is_empty() {
-            ui.label(RichText::new("Your recordings and projects show up here.").color(DIM));
+            ui.label(RichText::new("Your recordings and projects show up here.").color(pal().dim));
             return;
         }
-        let mut open = None;
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            for f in &self.set.recent {
-                let name = f.parent().and_then(|d| d.file_name()).unwrap_or_default().to_string_lossy().into_owned();
-                ui.horizontal(|ui| {
-                    if ui.add(egui::Button::new(RichText::new(name).size(14.0)).fill(Color32::TRANSPARENT)).clicked() {
-                        open = Some(f.clone());
-                    }
-                });
-            }
-        });
-        if let Some(f) = open {
-            // A folder without a project file is a recording that was cut short.
-            match f.exists() {
-                true => self.open_project(&f),
-                false => self.open_folder(f.parent().unwrap_or(&f)),
-            }
-        }
-    }
-
-    /// The small bar shown while recording.
-    pub(super) fn bar(&mut self, ui: &mut Ui) {
-        // The bar can be dragged anywhere.
-        let bg = ui.interact(ui.max_rect(), ui.scope_id().with("bar"), Sense::drag());
-        if bg.drag_started() {
-            ui.ctx().send_viewport_cmd(VC::StartDrag);
-        }
-        let mut act = 0;
-        ui.horizontal_centered(|ui| {
-            ui.add_space(6.0);
-            match &self.rec {
-                Rec::Countdown(t) => {
-                    let left = (*t + COUNT).saturating_duration_since(Instant::now()).as_secs_f64().ceil().max(1.0);
-                    let left = if left > 59.0 { clock(left) } else { format!("{left:.0}") };
-                    ui.label(RichText::new(format!("Recording in {left}")).size(20.0).strong());
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("Cancel").clicked() {
-                            act = 4;
-                        }
-                    });
-                }
-                Rec::Active(a) => {
-                    let paused = a.rec.clock.paused();
-                    let on = !paused && (ui.input(|i| i.time) * 1.5) as i64 % 2 == 0;
-                    let (r, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
-                    ui.painter().circle_filled(r.center(), 6.0, if paused { DIM } else if on { ACCENT } else { ACCENT.gamma_multiply(0.4) });
-                    ui.label(RichText::new(clock(a.rec.clock.now())).size(20.0).strong().monospace());
-                    if paused {
-                        ui.label(RichText::new("Paused").color(DIM));
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.add(egui::Button::new(RichText::new("Stop").strong().color(Color32::WHITE)).fill(ACCENT)).clicked() {
-                            act = 1;
-                        }
-                        if ui.button(if paused { "Resume" } else { "Pause" }).clicked() {
-                            act = 2;
-                        }
-                        if ui.button("Draw").on_hover_text("Freezes the picture so that you can draw on it (Ctrl+Alt+A)").clicked() {
-                            act = 5;
-                        }
-                        ui.menu_button("Discard", |ui| {
-                            if ui.button("Delete this recording").clicked() {
-                                act = 3;
-                                ui.close();
+        let (mut open, mut gone) = (None, None);
+        egui::ScrollArea::horizontal().auto_shrink([false, true]).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 12.0;
+                for f in &self.set.recent {
+                    let (name, video) = self.cards.entry(f.clone()).or_insert_with(|| about(f)).clone();
+                    let now = self.doc.as_ref().is_some_and(|d| d.file == *f);
+                    ui.vertical(|ui| {
+                        ui.set_width(150.0);
+                        ui.spacing_mut().item_spacing.y = 4.0;
+                        let resp = tile(ui, vec2(150.0, 84.0), now, &format!("Open {name}"), |p, r| {
+                            p.rect_filled(r, 7.0, pal().raised);
+                            match crate::film::poster(p.ctx(), &video) {
+                                Some(t) => look_view::cover(p, r, &t, 7.0),
+                                None => drop(p.text(r.center(), egui::Align2::CENTER_CENTER, icons::FILM, icon_font(24.0), pal().dim)),
+                            }
+                            if saving::draft(f).exists() {
+                                let q = Rect::from_min_size(r.min + vec2(6.0, 6.0), vec2(58.0, 17.0));
+                                p.rect_filled(q, 4.0, pal().accent);
+                                p.text(q.center(), egui::Align2::CENTER_CENTER, "Not saved", egui::FontId::proportional(10.0), pal().on);
                             }
                         });
+                        if resp.clicked() {
+                            open = Some(f.clone());
+                        }
+                        resp.context_menu(|ui| {
+                            if menu_item(ui, icons::FOLDER_OPEN, "Show in the folder", "").clicked() {
+                                show_in_folder(f);
+                            }
+                            if menu_item(ui, icons::X, "Take off this list", "").clicked() {
+                                gone = Some(f.clone());
+                            }
+                        });
+                        ui.add(egui::Label::new(RichText::new(name).size(11.5)).truncate());
+                        ui.add_space(12.0);
                     });
                 }
-                Rec::Starting(_) => {
-                    ui.spinner();
-                    ui.label(if self.found.targets.system_picker { "Choose what to share…" } else { "Starting…" });
-                }
-                _ => {
-                    ui.spinner();
-                    ui.label("Finishing…");
-                }
-            }
+            });
         });
-        match (act, &self.rec) {
-            (1, _) => self.stop_recording(true),
-            (2, Rec::Active(a)) => a.rec.clock.pause(!a.rec.clock.paused()),
-            (3, _) => self.discard_recording(),
-            (4, _) => self.cancel_countdown(),
-            (5, _) => {
-                // This window must not be in the frozen picture.
-                if cfg!(not(windows)) {
-                    ui.ctx().send_viewport_cmd(VC::Minimized(true));
-                    let ctx = self.ctx.clone();
-                    let tx = self.later.clone();
-                    std::thread::spawn(move || {
-                        std::thread::sleep(Duration::from_millis(400));
-                        let _ = tx.send(Remote::Draw);
-                        ctx.request_repaint();
-                    });
-                } else {
-                    self.draw();
-                }
+        if let Some(f) = gone {
+            self.set.recent.retain(|r| *r != f);
+        }
+        if let Some(f) = open {
+            // A folder without a project file is a recording that was cut short.
+            if self.doc.as_ref().is_some_and(|d| d.file == f) {
+                self.page = Page::Edit;
+            } else if f.exists() {
+                self.leave(saving::Then::Open(f));
+            } else {
+                self.leave(saving::Then::Folder(f.parent().unwrap_or(&f).to_path_buf()));
             }
-            _ => {}
         }
     }
 
-    /// Whether the graphics card is used, and for what.
-    fn card_view(&mut self, ui: &mut Ui) {
-        use crate::card::State;
-        heading(ui, "GRAPHICS CARD");
-        let encoder = self.gpu.lock().unwrap().as_ref().map(|v| Codec::best(v, media::Format::H264).is_some());
-        let card = crate::card::state();
-        if ui.checkbox(&mut self.set.gpu, "Use it when it works").on_hover_text("Zipreel tests your graphics card and lets it draw effects and encode video. If it fails, the processor takes over.").changed() {
-            if self.set.gpu { super::look_for_card(ui.ctx()) } else { crate::card::stop() }
-        }
-        let say = |ui: &mut Ui, s: String| drop(ui.label(RichText::new(s).small().color(DIM)));
-        if !self.set.gpu {
-            return say(ui, "The processor does everything".into());
-        }
-        say(ui, match card {
-            State::On(n) => format!("Effects: {n}"),
-            State::No(e) => format!("Effects: processor, {e}"),
-            _ => "Effects: testing your graphics card…".into(),
-        });
-        say(ui, match encoder {
-            Some(true) => "Encoding: graphics card",
-            Some(false) => "Encoding: processor",
-            None => "Encoding: testing your graphics card…",
-        }.into());
-    }
 }

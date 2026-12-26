@@ -17,7 +17,6 @@ pub enum Aspect {
     Square,
 }
 impl Aspect {
-    pub const ALL: [(Aspect, &'static str); 3] = [(Aspect::Wide, "16:9  YouTube"), (Aspect::Tall, "9:16  Shorts"), (Aspect::Square, "1:1  Square")];
     pub fn ratio(self) -> f64 {
         match self {
             Aspect::Wide => 16.0 / 9.0,
@@ -492,6 +491,8 @@ pub enum Back {
     Screen,
     /// Slowly drifting colours.
     Moving,
+    /// Four colours that flow into each other.
+    Glow,
 }
 /// A device or window drawn around the screen.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Default)]
@@ -522,14 +523,32 @@ pub struct Look {
     /// What the browser frame shows as its address.
     pub address: String,
     pub motion_blur: bool,
+    /// The colours of `Back::Glow`.
+    pub glow: [[u8; 3]; 4],
+    /// Direction of the colours in `Back::Color`, in degrees.
+    pub angle: f64,
 }
 impl Default for Look {
     fn default() -> Self {
-        Look { kind: Back::Preset, colors: [[40, 44, 60], [90, 70, 140]], picture: None, blur: 0.0, shadow: 0.0, backdrop: 0, padding: 0.0, radius: 0.0, frame: Frame::None, frame_light: false, address: String::new(), motion_blur: false }
+        Look { kind: Back::Preset, colors: [[40, 44, 60], [90, 70, 140]], picture: None, blur: 0.0, shadow: 0.0, backdrop: 0, padding: 0.0, radius: 0.0, frame: Frame::None, frame_light: false, address: String::new(), motion_blur: false, glow: GLOWS[0].1, angle: 45.0 }
     }
 }
 /// Diagonal gradients, from top left to bottom right.
-pub const BACKDROPS: [(&str, [u8; 3], [u8; 3]); 8] = [
+pub const GLOWS: [(&str, [[u8; 3]; 4]); 12] = [
+    ("Aurora", [[18, 32, 74], [36, 122, 148], [88, 60, 178], [22, 180, 150]]),
+    ("Peach", [[255, 176, 136], [255, 120, 140], [255, 214, 150], [214, 100, 190]]),
+    ("Deep sea", [[8, 22, 58], [14, 74, 130], [10, 40, 92], [30, 150, 190]]),
+    ("Candy", [[255, 140, 200], [140, 120, 255], [255, 196, 160], [90, 190, 255]]),
+    ("Ember", [[52, 14, 28], [220, 70, 40], [110, 24, 60], [255, 160, 70]]),
+    ("Meadow", [[196, 236, 170], [110, 200, 160], [240, 240, 170], [70, 160, 150]]),
+    ("Dusk", [[40, 24, 84], [230, 110, 130], [70, 50, 140], [255, 180, 120]]),
+    ("Ice", [[226, 240, 252], [176, 208, 244], [240, 232, 252], [198, 226, 236]]),
+    ("Night code", [[10, 14, 26], [0, 90, 160], [22, 20, 48], [0, 122, 204]]),
+    ("Graphite", [[34, 36, 42], [70, 74, 86], [22, 24, 28], [96, 100, 112]]),
+    ("Royal", [[60, 20, 140], [150, 60, 230], [24, 14, 80], [80, 110, 250]]),
+    ("Cream", [[250, 240, 224], [246, 220, 198], [255, 250, 240], [234, 212, 206]]),
+];
+pub const BACKDROPS: [(&str, [u8; 3], [u8; 3]); 16] = [
     ("Black", [0, 0, 0], [0, 0, 0]),
     ("White", [245, 245, 247], [245, 245, 247]),
     ("Slate", [30, 41, 59], [71, 85, 105]),
@@ -538,6 +557,14 @@ pub const BACKDROPS: [(&str, [u8; 3], [u8; 3]); 8] = [
     ("Forest", [22, 101, 52], [101, 163, 13]),
     ("Violet", [91, 33, 182], [219, 39, 119]),
     ("Sand", [254, 243, 199], [251, 191, 136]),
+    ("Indigo", [30, 27, 75], [99, 102, 241]),
+    ("Rose", [136, 19, 55], [251, 113, 133]),
+    ("Mint", [167, 243, 208], [45, 212, 191]),
+    ("Sky", [186, 230, 253], [56, 189, 248]),
+    ("Gold", [120, 53, 15], [245, 158, 11]),
+    ("Plum", [59, 7, 100], [168, 85, 247]),
+    ("Steel", [148, 163, 184], [226, 232, 240]),
+    ("Ink", [2, 6, 23], [30, 41, 59]),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Default)]
@@ -625,6 +652,20 @@ impl Default for KeyLook {
     }
 }
 
+/// The colours and the font that belong to a channel. Titles, captions, clicks and shapes start with them.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Brand {
+    pub accent: [u8; 3],
+    pub text: [u8; 3],
+    pub font: String,
+}
+impl Default for Brand {
+    fn default() -> Self {
+        Brand { accent: [255, 92, 66], text: [255; 3], font: "Inter".into() }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct Project {
@@ -633,6 +674,7 @@ pub struct Project {
     pub aspect: Aspect,
     pub fps: u32,
     pub look: Look,
+    pub brand: Brand,
     pub mix: Mix,
     pub pointer: Pointer,
     pub captions: Captions,
@@ -804,6 +846,86 @@ impl Project {
         }
         self.clips = out;
         self.close_gap(a, b);
+    }
+    /// Everything on top of the video follows when the stretch from a to b takes `len` seconds instead.
+    pub fn stretch(&mut self, a: f64, b: f64, len: f64) {
+        if b - a < 1e-6 {
+            return;
+        }
+        let map = |t: f64| if t <= a + 1e-9 { t } else if t >= b - 1e-9 { t + len - (b - a) } else { a + (t - a) * len / (b - a) };
+        for o in &mut self.overlays {
+            let (s, e) = (map(o.start), map(o.end()));
+            if !matches!(o.kind, Kind::Audio { .. }) {
+                let from = o.start;
+                o.path.iter_mut().for_each(|p| p[0] = map(from + p[0]) - s);
+                o.dur = e - s;
+            }
+            o.start = s;
+        }
+        self.markers.iter_mut().for_each(|m| m.t = map(m.t));
+        self.part = self.part.map(|p| p.map(map));
+    }
+    /// Splits at both ends of a stretch and returns the clips inside it.
+    pub fn isolate(&mut self, a: f64, b: f64) -> std::ops::Range<usize> {
+        self.split(a);
+        self.split(b);
+        let inside: Vec<usize> = self.starts().enumerate().filter(|(_, (s, c))| s + c.len() / 2.0 > a && s + c.len() / 2.0 < b).map(|(i, _)| i).collect();
+        match (inside.first(), inside.last()) {
+            (Some(&x), Some(&y)) => x..y + 1,
+            _ => 0..0,
+        }
+    }
+    /// Gives clip `i` another speed and keeps everything on top of it in step.
+    pub fn set_speed(&mut self, i: usize, speed: f64, ramp: f64) {
+        let (a, old) = (self.clip_start(i), self.clips[i].len());
+        (self.clips[i].speed, self.clips[i].ramp) = (speed, ramp);
+        let new = self.clips[i].len();
+        self.stretch(a, a + old, new);
+    }
+    /// Plays the stretch from a to b `k` times as fast as normal. Returns where it ends now.
+    pub fn speed(&mut self, a: f64, b: f64, k: f64) -> f64 {
+        let range = self.isolate(a, b);
+        for i in range.clone() {
+            let still = self.media(self.clips[i].media).is_none_or(|m| m.still);
+            if !still && !self.clips[i].frozen() {
+                self.set_speed(i, k, 0.0);
+            }
+        }
+        if range.is_empty() { b } else { self.clip_start(range.end) }
+    }
+    /// Takes out everything but the stretch from a to b.
+    pub fn keep(&mut self, a: f64, b: f64) {
+        self.cut(b, self.main_len());
+        self.cut(0.0, a);
+    }
+    /// Changes the colours and the font of the channel, and of everything that uses them.
+    pub fn rebrand(&mut self, new: Brand) {
+        let old = std::mem::replace(&mut self.brand, new.clone());
+        let turn = |c: &mut [u8; 3], a: [u8; 3], b: [u8; 3]| if *c == a { *c = b };
+        if old.accent != new.accent {
+            (self.pointer.color, self.captions.accent) = (new.accent, new.accent);
+            self.clips.iter_mut().for_each(|c| turn(&mut c.cam.border_color, old.accent, new.accent));
+        }
+        if old.text != new.text {
+            self.captions.color = new.text;
+        }
+        if old.font != new.font {
+            self.captions.look.font = new.font.clone();
+        }
+        for o in &mut self.overlays {
+            match &mut o.kind {
+                Kind::Text { color, look, .. } => {
+                    turn(color, old.accent, new.accent);
+                    turn(color, old.text, new.text);
+                    turn(&mut look.plate, old.accent, new.accent);
+                    if look.font == old.font {
+                        look.font = new.font.clone();
+                    }
+                }
+                Kind::Shape { color, .. } => turn(color, old.accent, new.accent),
+                _ => {}
+            }
+        }
     }
     pub fn move_clip(&mut self, from: usize, to: usize) {
         if from < self.clips.len() && to != from {
@@ -1021,5 +1143,34 @@ mod tests {
         assert!(std::fs::read_to_string(d.join("x.zipreel")).unwrap().contains("\"a.mkv\""));
         assert_eq!(Project::load(&d.join("x.zipreel")).unwrap(), p);
         std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_stretch_changes_speed_with_what_is_on_it() {
+        let mut p = Project::new("a");
+        p.media.push(Media { id: 1, duration: 10.0, video: Some("v".into()), ..Default::default() });
+        p.clips = vec![Clip { id: 2, media: 1, src_out: 10.0, ..Default::default() }];
+        let o = |id, a, d| Overlay::new(id, a, d, Kind::zoom(2.0, false));
+        p.overlays = vec![o(3, 1.0, 1.0), o(4, 5.0, 1.0), o(5, 8.0, 1.0)];
+        p.markers = vec![Marker { t: 9.0, name: "x".into() }];
+        // 4 to 6 at half speed takes four seconds.
+        assert!((p.speed(4.0, 6.0, 0.5) - 8.0).abs() < 1e-9);
+        assert_eq!(p.clips.len(), 3);
+        assert!((p.main_len() - 12.0).abs() < 1e-9);
+        let at: Vec<(f64, f64)> = p.overlays.iter().map(|o| (o.start, o.dur)).collect();
+        assert_eq!(at, [(1.0, 1.0), (6.0, 2.0), (10.0, 1.0)]);
+        assert_eq!(p.markers[0].t, 11.0);
+        p.keep(4.0, 8.0);
+        assert!((p.main_len() - 4.0).abs() < 1e-9 && p.overlays.len() == 1);
+    }
+    #[test]
+    fn a_new_brand_reaches_everything() {
+        let mut p = Project::new("a");
+        let accent = p.brand.accent;
+        p.overlays.push(Overlay::new(9, 0.0, 1.0, Kind::Shape { form: Form::Box, x: 0.0, y: 0.0, w: 0.1, h: 0.1, color: accent, width: 0.01, fill: false, n: 1, pinned: true }));
+        p.rebrand(Brand { accent: [1, 2, 3], text: [9; 3], font: "Poppins".into() });
+        assert_eq!((p.pointer.color, p.captions.accent, p.captions.color), ([1, 2, 3], [1, 2, 3], [9; 3]));
+        assert_eq!(p.captions.look.font, "Poppins");
+        assert!(matches!(p.overlays[0].kind, Kind::Shape { color: [1, 2, 3], .. }));
     }
 }

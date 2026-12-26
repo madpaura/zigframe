@@ -9,6 +9,7 @@ mod captions;
 mod capture;
 mod effects;
 mod export;
+mod film;
 mod gpu;
 mod keys;
 mod media;

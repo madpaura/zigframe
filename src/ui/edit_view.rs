@@ -1,7 +1,7 @@
 use super::*;
 use crate::render::{cam_rect, zoom_at};
 use crate::wave::PPS;
-use egui::{Color32, Pos2, Rect, RichText, Sense, Slider, Stroke, StrokeKind, TextureOptions, Ui, pos2, vec2};
+use egui::{Color32, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, TextureOptions, Ui, pos2, vec2};
 
 /// Something being dragged on the preview picture.
 pub struct StageDrag {
@@ -33,7 +33,7 @@ pub struct Pauses {
 }
 
 /// Quiet ranges of the whole timeline.
-fn find_pauses(p: &Project, s: &Pauses) -> Vec<(f64, f64)> {
+pub(super) fn find_pauses(p: &Project, s: &Pauses) -> Vec<(f64, f64)> {
     let mut out: Vec<(f64, f64)> = vec![];
     for (start, c) in p.starts() {
         let Some(w) = p.media(c.media).and_then(|m| m.mic_clean.as_ref().or(m.mic.as_ref()).or(m.system.as_ref())).and_then(|f| wave::get(f)) else { continue };
@@ -49,16 +49,22 @@ fn find_pauses(p: &Project, s: &Pauses) -> Vec<(f64, f64)> {
 /// Length of the fade that overlays start with.
 const FADE: f64 = 0.25;
 
+impl Pauses {
+    pub fn new() -> Pauses {
+        Pauses { sensitivity: 0.4, min_len: 0.7, keep: 0.15, found: vec![], key: None }
+    }
+}
 impl App {
     pub(super) fn edit_page(&mut self, ui: &mut Ui) {
         let Some(d) = &mut self.doc else {
             egui::CentralPanel::default().show(ui, |ui| {
                 ui.vertical_centered(|ui| {
                     ui.add_space(ui.available_height() * 0.36);
+                    ui.label(icon(icons::FILM, 42.0).color(pal().dim));
                     ui.label(RichText::new("Nothing to edit yet").size(20.0).strong());
-                    ui.label(RichText::new("Record something, open a file, or drop a video here.").color(DIM));
+                    ui.label(RichText::new("Record something, open a file, or drop a video here.").color(pal().dim));
                     ui.add_space(8.0);
-                    if primary(ui, "Open files…").clicked() {
+                    if primary_icon(ui, icons::FOLDER_OPEN, "Open files").clicked() {
                         self.pick_files();
                     }
                 });
@@ -71,19 +77,189 @@ impl App {
                 None => d.tex = Some(ui.ctx().load_texture("preview", i, TextureOptions::LINEAR)),
             }
         }
-        egui::Panel::bottom("tl").default_size(270.0).size_range(170.0..=520.0).resizable(true).frame(egui::Frame::new().fill(PANEL)).show(ui, |ui| {
-            self.tools(ui);
-            if let Some(d) = &mut self.doc {
-                timeline::show(ui, d);
+        let p = pal();
+        egui::Panel::bottom("tl").default_size(272.0).size_range(200.0..=580.0).resizable(true).frame(egui::Frame::new().fill(p.panel)).show(ui, |ui| {
+            self.strip(ui);
+            let act = self.doc.as_mut().and_then(|d| timeline::show(ui, d));
+            if let Some(a) = act {
+                self.run(a);
             }
         });
-        egui::Panel::right("insp").exact_size(292.0).frame(egui::Frame::new().fill(PANEL).inner_margin(14.0)).show(ui, |ui| {
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| self.inspector(ui));
+        egui::Panel::right("rail").exact_size(66.0).frame(egui::Frame::new().fill(p.panel).inner_margin(egui::Margin::symmetric(4, 6))).show(ui, |ui| {
+            egui::ScrollArea::vertical().scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| self.rail(ui));
         });
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(BG).inner_margin(12.0)).show(ui, |ui| self.stage_view(ui));
+        egui::Panel::right("insp").exact_size(304.0).frame(egui::Frame::new().fill(p.panel)).show(ui, |ui| {
+            let side = self.doc.as_ref().map(|d| (d.side, d.sel, d.pauses.is_some()));
+            egui::ScrollArea::vertical().id_salt(format!("{side:?}")).auto_shrink([false, false]).show(ui, |ui| {
+                egui::Frame::new().inner_margin(egui::Margin { left: 14, right: 14, top: 12, bottom: 16 }).show(ui, |ui| self.inspector(ui));
+            });
+        });
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(p.bg).inner_margin(14.0)).show(ui, |ui| self.stage_view(ui));
     }
 
-    fn add_overlay(&mut self, dur: f64, mut kind: Kind) {
+    /// The tabs at the right edge. They are always there, whatever is selected.
+    fn rail(&mut self, ui: &mut Ui) {
+        let Some(d) = &mut self.doc else { return };
+        ui.spacing_mut().item_spacing.y = 2.0;
+        let (i, l) = match d.sel {
+            Sel::Overlay(id) => d.p.overlays.iter().find(|o| o.id == id).map_or((icons::FILM, "Clip"), |o| super::timeline::face(&o.kind)),
+            _ => (icons::FILM, "Clip"),
+        };
+        let tabs = [
+            (Side::Look, icons::PALETTE, "Look", "Background, corners, shadow, frame and shape of the video"),
+            (Side::Themes, icons::SWATCH_BOOK, "Themes", "Ready-made and own themes, your colours and your font"),
+            (Side::Item, i, l, "What is selected on the timeline"),
+            (Side::Camera, icons::CAMERA, "Camera", "Layout, shape, place and background of the camera"),
+            (Side::Mouse, icons::MOUSE_POINTER_2, "Mouse", "Zoom on clicks, pointer, click effects and shortcuts"),
+            (Side::Words, icons::CAPTIONS, "Captions", "Captions, subtitles, and cutting the video by its words"),
+            (Side::Sound, icons::AUDIO_LINES, "Sound", "Voice-over, sound effects, equaliser and levels"),
+            (Side::Chapters, icons::BOOKMARK, "Chapters", "Chapters for YouTube"),
+        ];
+        for (s, i, l, tip) in tabs {
+            if tool(ui, i, l, tip, d.side == s && d.pauses.is_none(), vec2(58.0, 48.0)).clicked() {
+                d.side = s;
+                d.pauses = None;
+            }
+        }
+    }
+
+    fn inspector(&mut self, ui: &mut Ui) {
+        let Some(d) = &mut self.doc else { return };
+        if d.pauses.is_some() {
+            return pauses_panel(ui, d);
+        }
+        match d.side {
+            Side::Look => self.look_panel(ui),
+            Side::Themes => self.themes_panel(ui),
+            Side::Item => self.item_panel(ui),
+            Side::Camera => self.camera_panel(ui),
+            Side::Mouse => self.mouse_panel(ui),
+            Side::Words => self.words_panel(ui),
+            Side::Sound => self.sound_panel(ui),
+            Side::Chapters => self.chapters_panel(ui),
+        }
+    }
+
+    /// Play, the tools, and the size of the timeline. With a stretch selected the tools are those that work on it.
+    fn strip(&mut self, ui: &mut Ui) {
+        let Some(d) = &mut self.doc else { return };
+        let (t, len, playing, region, part) = (d.player.time(), d.p.main_len(), d.player.playing(), d.region, d.p.part);
+        let any = d.sel != Sel::None;
+        let p = pal();
+        let mut act = None;
+        let frame = egui::Frame::new().fill(if region.is_some() { p.accent.gamma_multiply(0.10) } else { p.panel }).inner_margin(egui::Margin { left: 10, right: 10, top: 5, bottom: 3 });
+        frame.show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                if play_button(ui, playing).on_hover_text("Play or pause (Space)").clicked() {
+                    act = Some("play");
+                }
+                ui.add_space(8.0);
+                let (r, _) = ui.allocate_exact_size(vec2(70.0, 44.0), Sense::hover());
+                let mono = |s: f32| egui::FontId::monospace(s);
+                ui.painter().text(r.left_center() - vec2(0.0, 7.0), egui::Align2::LEFT_CENTER, format!("{}.{}", clock(t), (t * 10.0) as i64 % 10), mono(16.0), p.text);
+                ui.painter().text(r.left_center() + vec2(0.0, 10.0), egui::Align2::LEFT_CENTER, clock(len), mono(11.0), p.dim);
+                let size = vec2(54.0, 44.0);
+                let gap = |ui: &mut Ui| {
+                    let (r, _) = ui.allocate_exact_size(vec2(9.0, 44.0), Sense::hover());
+                    ui.painter().vline(r.center().x, r.shrink2(vec2(0.0, 9.0)).y_range(), Stroke::new(1.0, p.line));
+                };
+                if let Some([a, b]) = region {
+                    let (r, _) = ui.allocate_exact_size(vec2(82.0, 44.0), Sense::hover());
+                    ui.painter().text(r.left_center() - vec2(0.0, 7.0), egui::Align2::LEFT_CENTER, "Selected", egui::FontId::proportional(11.0), p.accent);
+                    ui.painter().text(r.left_center() + vec2(0.0, 8.0), egui::Align2::LEFT_CENTER, format!("{:.1} seconds", b - a), egui::FontId::proportional(12.0), p.text);
+                    let mut b = |ui: &mut Ui, i, l, tip, id| {
+                        if tool(ui, i, l, tip, false, size).clicked() {
+                            act = Some(id);
+                        }
+                    };
+                    b(ui, icons::SCISSORS, "Cut out", "Take this stretch out of the video (Delete)", "delete");
+                    b(ui, icons::CROP, "Keep only", "Take everything else out", "keep");
+                    gap(ui);
+                    let slow = tool(ui, icons::TURTLE, "Slow", "Slow motion", false, size);
+                    let fast = tool(ui, icons::RABBIT, "Fast", "Speed it up", false, size);
+                    for (resp, list) in [(slow, [("slow2", "Half speed"), ("slow4", "Quarter speed"), ("normal", "Normal speed")]), (fast, [("fast2", "2× speed"), ("fast4", "4× speed"), ("fast8", "8× speed")])] {
+                        egui::Popup::menu(&resp).show(|ui| {
+                            for (id, l) in list {
+                                if menu_item(ui, icons::GAUGE, l, "").clicked() {
+                                    act = Some(id);
+                                }
+                            }
+                        });
+                    }
+                    let mut b = |ui: &mut Ui, i, l, tip, id| {
+                        if tool(ui, i, l, tip, false, size).clicked() {
+                            act = Some(id);
+                        }
+                    };
+                    gap(ui);
+                    b(ui, icons::ZOOM_IN, "Zoom", "Zoom in for this stretch", "zoom");
+                    b(ui, icons::EYE_OFF, "Blur", "Hide something for this stretch", "blur");
+                    b(ui, icons::TYPE, "Text", "Show a text for this stretch", "text");
+                    b(ui, icons::HIGHLIGHTER, "Highlight", "Mark something for this stretch", "highlight");
+                    gap(ui);
+                    b(ui, icons::VOLUME_X, "Mute", "Silence this stretch, or bring its sound back", "mute");
+                    b(ui, icons::DOWNLOAD, "Export", "Export only this stretch", "export-part");
+                } else {
+                    gap(ui);
+                    let live = len > 0.0;
+                    let mut b = |ui: &mut Ui, on: bool, i, l, tip, id| {
+                        if ui.add_enabled_ui(on, |ui| tool(ui, i, l, tip, false, size)).inner.clicked() {
+                            act = Some(id);
+                        }
+                    };
+                    b(ui, live, icons::SCISSORS, "Split", "Cut at the playhead (S). Q and W trim before and after it", "split");
+                    b(ui, any, icons::TRASH_2, "Delete", "Remove what is selected and close the gap (Delete)", "delete");
+                    b(ui, live, icons::SNOWFLAKE, "Freeze", "Hold the picture at the playhead for two seconds", "freeze");
+                    b(ui, live, icons::EAR, "Pauses", "Find silent stretches and cut them all at once", "pauses");
+                    gap(ui);
+                    b(ui, live, icons::TYPE, "Text", "Title, name tag, caption and more", "text");
+                    let shape = ui.add_enabled_ui(live, |ui| tool(ui, icons::SHAPES, "Shape", "Arrow, box, highlight or step number", false, size)).inner;
+                    egui::Popup::menu(&shape).show(|ui| {
+                        for (id, i, l) in [("arrow", icons::ARROW_UP_RIGHT, "Arrow"), ("line", icons::SLASH, "Line"), ("box", icons::SQUARE, "Box"), ("ellipse", icons::CIRCLE, "Circle"), ("highlight", icons::HIGHLIGHTER, "Highlight"), ("step", icons::HASH, "Step number")] {
+                            if menu_item(ui, i, l, "").clicked() {
+                                act = Some(id);
+                            }
+                        }
+                    });
+                    let mut b = |ui: &mut Ui, on: bool, i, l, tip, id| {
+                        if ui.add_enabled_ui(on, |ui| tool(ui, i, l, tip, false, size)).inner.clicked() {
+                            act = Some(id);
+                        }
+                    };
+                    b(ui, live, icons::ZOOM_IN, "Zoom", "Zoom in on part of the screen (Z)", "zoom");
+                    b(ui, live, icons::EYE_OFF, "Blur", "Hide something private (B)", "blur");
+                    b(ui, live, icons::BOOKMARK, "Chapter", "Mark a YouTube chapter here (M)", "chapter");
+                    b(ui, true, icons::IMAGE_PLUS, "Media", "Add video, pictures or music", "media");
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if region.is_some() {
+                        if icon_button(ui, icons::X, "Nothing selected (Escape)").clicked() {
+                            act = Some("clear");
+                        }
+                        return;
+                    }
+                    for (i, tip, id) in [(icons::MAXIMIZE_2, "Show the whole timeline", "fit"), (icons::PLUS, "Larger (Ctrl+scroll)", "in"), (icons::MINUS, "Smaller (Ctrl+scroll)", "out")] {
+                        if icon_button(ui, i, tip).clicked() {
+                            act = Some(id);
+                        }
+                    }
+                    if let Some([a, b]) = part {
+                        ui.add_space(6.0);
+                        let s = format!("Exports {} to {}", clock(a), clock(b));
+                        if ui.add(egui::Button::new((RichText::new(s).small(), icon(icons::X, 12.0))).fill(p.accent.gamma_multiply(0.2))).on_hover_text("Click to export the whole video again").clicked() {
+                            act = Some("export-all");
+                        }
+                    }
+                });
+            });
+        });
+        if let Some(a) = act {
+            self.run(a);
+        }
+    }
+
+    pub(super) fn add_overlay(&mut self, dur: f64, mut kind: Kind) {
         let Some(d) = &mut self.doc else { return };
         if let Kind::Shape { x, y, w, h, pinned: true, .. } = &mut kind {
             // Put it where it can be seen, also in the middle of a zoom.
@@ -91,17 +267,23 @@ impl App {
             (*x, *y, *w, *h) = (*x / z.0 + z.1, *y / z.0 + z.2, *w / z.0, *h / z.0);
         }
         let len = d.p.main_len();
-        let start = d.player.time().min((len - 0.5).max(0.0));
-        let dur = dur.min((len - start).max(0.5));
+        let (start, dur) = match d.region.take() {
+            Some([a, b]) => (a, b - a),
+            None => {
+                let start = d.player.time().min((len - 0.5).max(0.0));
+                (start, dur.min((len - start).max(0.5)))
+            }
+        };
         let id = d.p.id();
         d.p.overlays.push(Overlay::new(id, start, dur, kind));
         d.sel = Sel::Overlay(id);
         // Titles and pictures fade in, so step past that or the new item looks missing.
-        if !d.player.playing() && start + dur > d.player.time() + FADE {
-            d.player.seek(start + FADE);
+        let t = d.player.time();
+        if !d.player.playing() && (t < start + FADE || t > start + dur) {
+            d.player.seek(start + FADE.min(dur / 2.0));
         }
     }
-    fn split(&mut self) {
+    pub(super) fn split(&mut self) {
         let Some(d) = &mut self.doc else { return };
         let t = d.player.time();
         if let Sel::Overlay(id) = d.sel {
@@ -126,11 +308,15 @@ impl App {
             }
         }
     }
-    fn delete(&mut self) {
+    pub(super) fn delete(&mut self) {
         if self.cut_words() {
             return;
         }
         let Some(d) = &mut self.doc else { return };
+        if let Some([a, b]) = d.region.take() {
+            d.p.cut(a, b);
+            return d.player.seek(a);
+        }
         match d.sel {
             Sel::Clip(id) => {
                 if let Some(i) = d.p.clips.iter().position(|c| c.id == id) {
@@ -149,7 +335,7 @@ impl App {
         d.sel = Sel::None;
     }
     /// Trim everything before or after the playhead off the clip under it.
-    fn trim_to_playhead(&mut self, before: bool) {
+    pub(super) fn trim_to_playhead(&mut self, before: bool) {
         let Some(d) = &mut self.doc else { return };
         let t = d.player.time();
         let Some((i, s)) = d.p.clip_at(t) else { return };
@@ -162,7 +348,7 @@ impl App {
         }
     }
 
-    fn copy(&mut self) -> bool {
+    pub(super) fn copy(&mut self) -> bool {
         let Some(d) = &self.doc else { return false };
         self.copied = match d.sel {
             Sel::Clip(id) => d.p.clips.iter().find(|c| c.id == id).and_then(|c| Some(Copied::Clip(c.clone(), d.p.media(c.media)?.clone()))),
@@ -176,7 +362,7 @@ impl App {
         self.ctx.copy_text("Zipreel".into());
         self.copied.is_some()
     }
-    fn paste(&mut self) {
+    pub(super) fn paste(&mut self) {
         let (Some(what), Some(d)) = (self.copied.clone(), &mut self.doc) else { return };
         let t = d.player.time();
         // The recording may not be in this project yet.
@@ -223,7 +409,7 @@ impl App {
             self.paste();
         }
     }
-    fn freeze(&mut self) {
+    pub(super) fn freeze(&mut self) {
         let Some(d) = &mut self.doc else { return };
         if let Some(id) = d.p.freeze(d.player.time(), 2.0) {
             d.sel = Sel::Clip(id);
@@ -236,20 +422,10 @@ impl App {
     pub(super) fn edit_keys(&mut self) {
         let ctx = self.ctx.clone();
         let hit = |k: Key| ctx.input_mut(|i| i.consume_key(Modifiers::NONE, k));
-        if hit(Key::S) {
-            self.split();
-        }
-        if hit(Key::Delete) || hit(Key::Backspace) {
-            self.delete();
-        }
-        if hit(Key::Q) {
-            self.trim_to_playhead(true);
-        }
-        if hit(Key::W) {
-            self.trim_to_playhead(false);
-        }
-        if hit(Key::M) {
-            self.add_marker();
+        for (k, act) in [(Key::S, "split"), (Key::Delete, "delete"), (Key::Backspace, "delete"), (Key::Q, "trim-before"), (Key::W, "trim-after"), (Key::M, "chapter"), (Key::T, "text"), (Key::Z, "zoom"), (Key::B, "blur"), (Key::Escape, "clear")] {
+            if hit(k) {
+                self.run(act);
+            }
         }
         for (k, end) in [(Key::I, false), (Key::O, true)] {
             if hit(k) {
@@ -287,110 +463,26 @@ impl App {
             d.tl.follow = true;
         }
     }
-    /// Marks where the part to export starts or ends. Marking at the very start or end takes the mark away.
+    /// Moves the start or the end of the selected stretch to the playhead.
     fn mark(&mut self, end: bool) {
         let Some(d) = &mut self.doc else { return };
         let (t, len) = (d.player.time(), d.p.main_len());
-        let [mut a, mut b] = d.p.part.unwrap_or([0.0, len]);
+        let [mut a, mut b] = d.region.unwrap_or([0.0, len]);
         if end { b = t } else { a = t }
         if b - a < MIN_LEN {
             (a, b) = if end { (0.0, t) } else { (t, len) };
         }
-        d.p.part = (b - a > MIN_LEN && (a > 0.01 || b < len - 0.01)).then_some([a, b]);
+        d.region = (b - a > MIN_LEN).then_some([a, b]);
+        d.sel = Sel::None;
     }
-    fn add_marker(&mut self) {
+    pub(super) fn add_marker(&mut self) {
         let Some(d) = &mut self.doc else { return };
         let t = d.player.time();
         if !d.p.markers.iter().any(|m| (m.t - t).abs() < 0.5) {
             let n = d.p.markers.len() + 1;
             d.p.markers.push(Marker { t, name: format!("Chapter {n}") });
             d.p.markers.sort_by(|a, b| a.t.total_cmp(&b.t));
-            d.sel = Sel::None;
-        }
-    }
-
-    fn tools(&mut self, ui: &mut Ui) {
-        let Some(d) = &mut self.doc else { return };
-        let (t, len, playing) = (d.player.time(), d.p.main_len(), d.player.playing());
-        let (undo, redo) = (!d.undo.is_empty() || d.p != d.committed, !d.redo.is_empty());
-        let mut act = "";
-        ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            ui.add_space(8.0);
-            ui.spacing_mut().item_spacing.x = 5.0;
-            if play_button(ui, playing).on_hover_text("Play or pause (Space)").clicked() {
-                act = "play";
-            }
-            let mut b = |ui: &mut Ui, on: bool, s: &str, tip: &str, id: &'static str| {
-                if ui.add_enabled(on, egui::Button::new(s)).on_hover_text(tip).clicked() {
-                    act = id;
-                }
-            };
-            ui.label(RichText::new(format!("{}.{}", clock(t), (t * 10.0) as i64 % 10)).monospace().size(14.0));
-            ui.label(RichText::new(format!("/ {}", clock(len))).monospace().color(DIM));
-            ui.separator();
-            b(ui, undo, "Undo", "Ctrl+Z", "undo");
-            b(ui, redo, "Redo", "Ctrl+Shift+Z", "redo");
-            ui.separator();
-            b(ui, len > 0.0, "Split", "Cut at the playhead (S). Q and W trim before and after it.", "split");
-            b(ui, len > 0.0, "Freeze", "Hold the picture at the playhead for two seconds", "freeze");
-            b(ui, true, "Delete", "Remove the selection and close the gap (Del)", "del");
-            b(ui, len > 0.0, "Pauses", "Find silent stretches and cut them all at once", "pauses");
-            ui.separator();
-            b(ui, len > 0.0, "Text", "Title, name tag or caption", "text");
-            b(ui, len > 0.0, "Shape", "Arrow, box, highlight or step number", "shape");
-            b(ui, len > 0.0, "Zoom", "Zoom in on part of the screen", "zoom");
-            b(ui, len > 0.0, "Blur", "Hide something private", "blur");
-            b(ui, len > 0.0, "Chapter", "Mark a YouTube chapter here (M)", "mark");
-            b(ui, true, "Media", "Add video, music or a logo", "media");
-            ui.separator();
-            b(ui, len > 0.0, "Mouse", "Follow the mouse, zoom on clicks, pointer and shortcuts", "mouse");
-            b(ui, len > 0.0, "Captions", "Captions, subtitles, and cutting the video by its words", "words");
-            b(ui, len > 0.0, "Sound", "Record your voice, sound effects, equaliser and levels", "sound");
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.add_space(8.0);
-                if let Some(d) = &mut self.doc {
-                    if ui.button("Fit").on_hover_text("Show the whole timeline (Ctrl+scroll zooms)").clicked() {
-                        d.tl.fit = true;
-                    }
-                }
-            });
-        });
-        ui.add_space(2.0);
-        match act {
-            "play" => self.doc.iter().for_each(|d| d.player.play(!playing)),
-            "undo" => {
-                self.sync_doc();
-                self.doc.iter_mut().for_each(|d| d.step(true));
-            }
-            "redo" => self.doc.iter_mut().for_each(|d| d.step(false)),
-            "split" => self.split(),
-            "del" => self.delete(),
-            "freeze" => self.freeze(),
-            "pauses" => {
-                if let Some(d) = &mut self.doc {
-                    d.sel = Sel::None;
-                    d.pauses = Some(Pauses { sensitivity: 0.4, min_len: 0.7, keep: 0.15, found: vec![], key: None });
-                }
-            }
-            "text" => self.add_overlay(4.0, Kind::Text { text: "Your title".into(), style: TextStyle::Title, x: 0.5, y: 0.5, size: 0.1, color: [255; 3], backing: false, look: TextLook::default() }),
-            "shape" => self.add_overlay(3.0, Kind::Shape { form: Form::Arrow, x: 0.3, y: 0.65, w: 0.15, h: -0.15, color: [255, 64, 64], width: 0.012, fill: false, n: 1, pinned: true }),
-            "zoom" => self.add_overlay(4.0, Kind::zoom(1.8, false)),
-            "blur" => self.add_overlay(4.0, Kind::Blur { x: 0.35, y: 0.4, w: 0.3, h: 0.12 }),
-            "mark" => self.add_marker(),
-            "mouse" | "words" | "sound" => {
-                if let Some(d) = &mut self.doc {
-                    (d.sel, d.pauses) = (Sel::None, None);
-                    let to = match act {
-                        "mouse" => Side::Mouse,
-                        "words" => Side::Words,
-                        _ => Side::Sound,
-                    };
-                    d.side = if d.side == to { Side::Project } else { to };
-                }
-            }
-            "media" => self.pick_files(),
-            _ => {}
+            (d.sel, d.side) = (Sel::None, Side::Chapters);
         }
     }
 
@@ -407,11 +499,12 @@ impl App {
         let snap = |v: f32| ((v * px / 32.0).round() as usize * 32).clamp(64, 3840);
         let w = snap(pic.width());
         d.player.set_size((w, ((w as f64 / d.p.aspect.ratio()) as usize) & !1));
+        ui.painter().add(egui::Shadow { offset: [0, 4], blur: 24, spread: 0, color: Color32::from_black_alpha(90) }.as_shape(pic, 0.0));
         if let Some(t) = &d.tex {
             ui.painter().image(t.id(), pic, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
         }
         if d.p.clips.is_empty() {
-            ui.painter().text(pic.center(), egui::Align2::CENTER_CENTER, "Drop a video here, or press + Media", egui::FontId::proportional(15.0), DIM);
+            ui.painter().text(pic.center(), egui::Align2::CENTER_CENTER, "Drop a video here, or press Media", egui::FontId::proportional(15.0), pal().dim);
         }
 
         let now = d.player.time();
@@ -462,9 +555,9 @@ impl App {
         }
         let clip = ui.painter_at(pic.expand(2.0));
         if let Some((b, sizable)) = boxed {
-            clip.rect_stroke(b, 2.0, Stroke::new(1.5, ACCENT), StrokeKind::Outside);
+            clip.rect_stroke(b, 2.0, Stroke::new(1.5, pal().accent), StrokeKind::Outside);
             if sizable {
-                clip.circle_filled(handle.unwrap_or(b.right_bottom()), 6.0, ACCENT);
+                clip.circle_filled(handle.unwrap_or(b.right_bottom()), 6.0, pal().accent);
             }
         }
         if resp.drag_started() {
@@ -539,504 +632,32 @@ impl App {
             match boxed {
                 Some((b, _)) if resp.interact_pointer_pos().is_some_and(|p| b.contains(p)) => {}
                 _ => {
-                    if let Some((i, _)) = d.p.clip_at(now) {
-                        d.sel = Sel::Clip(d.p.clips[i].id);
+                    // Whatever is drawn under the pointer comes first.
+                    let q = resp.interact_pointer_pos().unwrap_or_default();
+                    let hit = d.p.overlays.iter().rev().filter(|o| now >= o.start && now < o.end()).find(|o| match &*o.placed(now) {
+                        Kind::Text { .. } => crate::render::DRAWN.lock().unwrap().iter().any(|(id, [x, y, w, h])| *id == o.id && Rect::from_min_size(at(*x, *y), vec2(*w as f32 * pic.width(), *h as f32 * pic.height())).contains(q)),
+                        Kind::Shape { x, y, w, h, pinned, .. } => (if *pinned { Rect::from_two_pos(atz(*x, *y), atz(x + w, y + h)) } else { Rect::from_two_pos(at(*x, *y), at(x + w, y + h)) }).expand(4.0).contains(q),
+                        Kind::Image { x, y, w, .. } => Rect::from_center_size(at(*x, *y), vec2(*w as f32 * pic.width(), *w as f32 * pic.width() * 0.6)).contains(q),
+                        Kind::Blur { x, y, w, h } => Rect::from_min_max(atz(*x, *y), atz(x + w, y + h)).contains(q),
+                        _ => false,
+                    });
+                    if let Some(o) = hit {
+                        d.sel = Sel::Overlay(o.id);
+                    } else if let Some((i, _)) = d.p.clip_at(now) {
+                        let c = &d.p.clips[i];
+                        d.sel = Sel::Clip(c.id);
+                        let cam = c.layout == Layout::ScreenCam && d.p.media(c.media).is_some_and(|m| m.camera.is_some());
+                        let r = cam_rect(c, pic.width() as f64, pic.height() as f64, z.0);
+                        if cam && Rect::from_min_size(pic.min + vec2(r.x as f32, r.y as f32), vec2(r.w as f32, r.h as f32)).contains(q) {
+                            d.side = Side::Camera;
+                        }
                     }
                 }
             }
         }
     }
 
-    fn inspector(&mut self, ui: &mut Ui) {
-        let Some(d) = &mut self.doc else { return };
-        if d.pauses.is_some() {
-            return pauses_panel(ui, d);
-        }
-        if d.sel != Sel::None {
-            d.words.sel = None;
-        } else if d.side == Side::Mouse {
-            if mouse_panel(ui, d) {
-                self.pick_picture(|p, f| p.pointer.picture = Some(f));
-            }
-            return;
-        } else if d.side == Side::Words {
-            return self.words_panel(ui);
-        } else if d.side == Side::Sound {
-            return self.sound_panel(ui);
-        }
-        let slider = |ui: &mut Ui, l: &str, v: &mut f64, r: std::ops::RangeInclusive<f64>, pct: bool| {
-            ui.horizontal(|ui| {
-                side_label(ui, l);
-                let s = Slider::new(v, r).trailing_fill(true);
-                ui.add(if pct { s.custom_formatter(|v, _| format!("{:.0}%", v * 100.0)).custom_parser(|s| s.trim_end_matches('%').trim().parse::<f64>().ok().map(|v| v / 100.0)) } else { s.max_decimals(2).suffix(" s") });
-            });
-        };
-        let gain = |ui: &mut Ui, l: &str, v: &mut f32| {
-            let mut x = *v as f64;
-            slider(ui, l, &mut x, 0.0..=2.0, true);
-            *v = x as f32;
-        };
-        let (mut pick_back, mut track) = (false, false);
-        let (mut styled, mut marked) = (None, None);
-        match d.sel {
-            Sel::Clip(id) => {
-                let Some(i) = d.p.clips.iter().position(|c| c.id == id) else { return d.sel = Sel::None };
-                let m = d.p.media(d.p.clips[i].media).cloned();
-                let Some(m) = m else { return };
-                ui.label(RichText::new("Clip").size(17.0).strong());
-                ui.add(egui::Label::new(RichText::new(&m.name).small().color(DIM)).truncate());
-                let old = d.p.clip_start(i) + d.p.clips[i].len();
-                let d_ratio = d.p.aspect.ratio();
-                let c = &mut d.p.clips[i];
-                if m.camera.is_some() {
-                    heading(ui, "LAYOUT");
-                    choice(ui, &mut c.layout, &[(Layout::ScreenCam, "Both"), (Layout::Split, "Side"), (Layout::Screen, "Screen"), (Layout::Camera, "Me")]);
-                    if c.layout == Layout::ScreenCam {
-                        choice(ui, &mut c.cam_shape, &[(Shape::Circle, "Circle"), (Shape::Rounded, "Rounded"), (Shape::Square, "Square")]);
-                        if c.cam_shape != Shape::Circle {
-                            let mut k = (c.cam.ratio * 100.0).round() as i64;
-                            choice(ui, &mut k, &[(178, "16:9"), (133, "4:3"), (100, "1:1"), (75, "3:4"), (56, "9:16")]);
-                            c.cam.ratio = match k {
-                                178 => 16.0 / 9.0,
-                                133 => 4.0 / 3.0,
-                                56 => 9.0 / 16.0,
-                                k => k as f64 / 100.0,
-                            };
-                        }
-                        slider(ui, "Size", &mut c.cam_size, 0.08..=0.95, true);
-                        if c.cam_shape == Shape::Rounded {
-                            slider(ui, "Corners", &mut c.cam.round, 0.0..=0.5, true);
-                        }
-                        heading(ui, "CAMERA PLACE");
-                        ui.horizontal(|ui| {
-                            ui.vertical(|ui| {
-                                ui.spacing_mut().item_spacing = vec2(3.0, 3.0);
-                                let ratio = d_ratio;
-                                let (h, w) = (c.cam_size, if c.cam_shape == Shape::Circle { c.cam_size / ratio } else { c.cam_size * c.cam.ratio / ratio });
-                                // The same gap to the edge both ways.
-                                let gap = 0.035;
-                                let spot = |k: usize, size: f64, gap: f64| match k {
-                                    0 => (size / 2.0 + gap).min(0.5),
-                                    1 => 0.5,
-                                    _ => (1.0 - size / 2.0 - gap).max(0.5),
-                                };
-                                let (all, resp) = ui.allocate_exact_size(vec2(84.0, 56.0), Sense::click());
-                                for (row, col) in (0..9).map(|k| (k / 3, k % 3)) {
-                                    let to = (spot(col, w, gap / ratio.max(1.0)), spot(row, h, gap));
-                                    let on = (to.0 - c.cam_pos.0).abs() < 0.01 && (to.1 - c.cam_pos.1).abs() < 0.01;
-                                    let q = Rect::from_min_size(all.min + vec2(col as f32 * 28.5, row as f32 * 19.0), vec2(27.0, 17.5));
-                                    let over = resp.hover_pos().is_some_and(|p| q.contains(p));
-                                    ui.painter().rect_filled(q, 3.0, if on { ACCENT } else if over { LINE } else { RAISED });
-                                    if resp.clicked() && over {
-                                        c.cam_pos = to;
-                                    }
-                                }
-                            });
-                            ui.add_space(8.0);
-                            ui.vertical(|ui| {
-                                for (l, v) in [("X", &mut c.cam_pos.0), ("Y", &mut c.cam_pos.1)] {
-                                    ui.horizontal(|ui| {
-                                        ui.label(RichText::new(l).color(DIM));
-                                        let mut k = *v * 100.0;
-                                        if ui.add(egui::DragValue::new(&mut k).speed(0.2).range(0.0..=100.0).max_decimals(1).suffix("%")).changed() {
-                                            *v = k / 100.0;
-                                        }
-                                    });
-                                }
-                            });
-                        });
-                        ui.label(RichText::new("Or drag the camera on the picture.").small().color(DIM));
-                        heading(ui, "CAMERA STYLE");
-                        slider(ui, "Outline", &mut c.cam.border, 0.0..=0.08, true);
-                        if c.cam.border > 0.0 {
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new("Colour").color(DIM));
-                                ui.color_edit_button_srgb(&mut c.cam.border_color);
-                            });
-                        }
-                        slider(ui, "Shadow", &mut c.cam.shadow, 0.0..=1.0, true);
-                        ui.checkbox(&mut c.cam.shrink, "Smaller while zoomed in");
-                    }
-                    if c.layout != Layout::Screen && !m.more_cams.is_empty() {
-                        heading(ui, "CAMERA");
-                        let names: Vec<String> = (0..=m.more_cams.len()).map(|i| format!("{}", i + 1)).collect();
-                        choice(ui, &mut c.cam_no, &names.iter().enumerate().map(|(i, n)| (i, n.as_str())).collect::<Vec<_>>());
-                        ui.label(RichText::new("Split the clip to change cameras along the way.").small().color(DIM));
-                    }
-                    if c.layout != Layout::Screen {
-                        slider(ui, "Zoom", &mut c.cam.zoom, 1.0..=3.0, true);
-                        ui.checkbox(&mut c.cam.mirror, "Mirror the camera");
-                        heading(ui, "BEHIND YOU");
-                        choice(ui, &mut c.cam.behind, &[(Behind::Keep, "Keep"), (Behind::Person, "Remove"), (Behind::Green, "Green")]);
-                        if c.cam.behind != Behind::Keep {
-                            choice(ui, &mut c.cam.soften, &[(false, "See-through"), (true, "Blurred")]);
-                        }
-                        if c.cam.behind == Behind::Green {
-                            ui.horizontal(|ui| {
-                                side_label(ui, "Wall");
-                                ui.color_edit_button_srgb(&mut c.cam.green);
-                            });
-                            slider(ui, "Reach", &mut c.cam.reach, 0.0..=1.0, true);
-                        }
-                        tune_panel(ui, "Camera colours", &mut c.cam.tune, &slider);
-                    }
-                }
-                if i > 0 {
-                    heading(ui, "TRANSITION FROM THE CLIP BEFORE");
-                    choice(ui, &mut c.join, &[(Join::Cut, "Cut"), (Join::Dissolve, "Dissolve"), (Join::Glide, "Glide"), (Join::Slide, "Slide")]);
-                    choice(ui, &mut c.join, &[(Join::Wipe, "Wipe"), (Join::Zoom, "Zoom"), (Join::Flash, "Flash")]);
-                    if c.join != Join::Cut {
-                        slider(ui, "Length", &mut c.join_len, 0.1..=3.0, false);
-                    }
-                    if c.join == Join::Glide {
-                        ui.label(RichText::new("The screen and the camera move from their old places to the new ones. Split a clip, then change the layout of the second part.").small().color(DIM));
-                    }
-                }
-                heading(ui, "PICTURE");
-                choice(ui, &mut c.fill, &[(false, "Fit"), (true, "Fill")]);
-                egui::CollapsingHeader::new("Crop").default_open(c.crop != [0.0; 4]).show(ui, |ui| {
-                    for (k, l) in ["Left", "Top", "Right", "Bottom"].iter().enumerate() {
-                        slider(ui, l, &mut c.crop[k], 0.0..=0.45, true);
-                    }
-                });
-                tune_panel(ui, "Colours", &mut c.tune, &slider);
-                if !c.frozen() && (m.mic.is_some() || m.system.is_some()) {
-                    heading(ui, "SOUND");
-                    ui.checkbox(&mut c.muted, "Mute this clip");
-                    if !c.muted {
-                        gain(ui, "Volume", &mut c.volume);
-                    }
-                }
-                if !m.still && !c.frozen() {
-                    heading(ui, "SPEED");
-                    let mut s = (c.speed * 100.0).round() as i64;
-                    choice(ui, &mut s, &[(50, "½×"), (100, "1×"), (125, "1.25×"), (150, "1.5×"), (200, "2×"), (400, "4×")]);
-                    ui.horizontal(|ui| {
-                        side_label(ui, if c.ramp > 0.0 { "From" } else { "Exact" });
-                        ui.add(egui::DragValue::new(&mut s).speed(1.0).range(10..=1600).suffix("%"));
-                        if c.ramp > 0.0 {
-                            ui.label(RichText::new("to").color(DIM));
-                            let mut e = (c.ramp * 100.0).round() as i64;
-                            ui.add(egui::DragValue::new(&mut e).speed(1.0).range(10..=1600).suffix("%"));
-                            c.ramp = e as f64 / 100.0;
-                        }
-                    });
-                    c.speed = s as f64 / 100.0;
-                    let mut on = c.ramp > 0.0;
-                    if ui.checkbox(&mut on, "Change speed along the way").changed() {
-                        c.ramp = if on { (c.speed * 2.0).min(8.0) } else { 0.0 };
-                    }
-                }
-                if c.frozen() {
-                    heading(ui, "FROZEN PICTURE");
-                    let mut len = c.len();
-                    slider(ui, "Length", &mut len, 0.2..=20.0, false);
-                    c.src_out = c.src_in + len * c.speed;
-                }
-                heading(ui, "FADE FROM AND TO BLACK");
-                slider(ui, "In", &mut c.fade_in, 0.0..=2.0, false);
-                slider(ui, "Out", &mut c.fade_out, 0.0..=2.0, false);
-                let new = d.p.clip_start(i) + d.p.clips[i].len();
-                if new < old - 1e-9 {
-                    d.p.close_gap(new, old);
-                } else if new > old + 1e-9 {
-                    d.p.open_gap(old, new - old);
-                }
-                if d.p.clips.len() > 1 && ui.button("Use this look on every clip").on_hover_text("Copies layout, camera and crop").clicked() {
-                    let c = d.p.clips[i].clone();
-                    for x in &mut d.p.clips {
-                        (x.layout, x.cam_shape, x.cam_size, x.cam_pos, x.fill, x.crop, x.cam, x.tune) = (c.layout, c.cam_shape, c.cam_size, c.cam_pos, c.fill, c.crop, c.cam.clone(), c.tune);
-                    }
-                }
-            }
-            Sel::Overlay(id) => {
-                let d_ratio = d.p.aspect.ratio();
-                let steps = d.p.overlays.iter().filter(|o| o.id != id).filter_map(|o| if let Kind::Shape { form: Form::Step, n, .. } = o.kind { Some(n) } else { None }).max().unwrap_or(0);
-                let Some(o) = d.p.overlays.iter_mut().find(|o| o.id == id) else { return d.sel = Sel::None };
-                match &mut o.kind {
-                    Kind::Text { text, style, x, y, size, color, backing, look } => {
-                        ui.label(RichText::new("Text").size(17.0).strong());
-                        ui.add(egui::TextEdit::multiline(text).desired_rows(2).desired_width(f32::INFINITY));
-                        if choice(ui, style, &[(TextStyle::Title, "Title"), (TextStyle::LowerThird, "Name tag"), (TextStyle::Caption, "Caption")]) {
-                            (*x, *y, *size, *backing) = match style {
-                                TextStyle::Title => (0.5, 0.5, 0.1, false),
-                                TextStyle::LowerThird => (0.06, 0.84, 0.05, true),
-                                TextStyle::Caption => (0.5, 0.9, 0.045, true),
-                            };
-                        }
-                        slider(ui, "Size", size, 0.02..=0.4, true);
-                        ui.horizontal(|ui| {
-                            side_label(ui, "Colour");
-                            ui.color_edit_button_srgb(color);
-                        });
-                        text_look(ui, look, backing, &self.fonts, true);
-                        ui.label(RichText::new("Drag it on the picture to move it.").small().color(DIM));
-                    }
-                    Kind::Image { x, y, w, opacity, .. } => {
-                        ui.label(RichText::new("Picture").size(17.0).strong());
-                        ui.horizontal(|ui| {
-                            for (l, v) in [("Logo", (0.92, 0.1, 0.1)), ("Middle", (0.5, 0.5, 0.4)), ("Full screen", (0.5, 0.5, 1.0))] {
-                                if ui.button(l).clicked() {
-                                    (*x, *y, *w) = v;
-                                }
-                            }
-                        });
-                        slider(ui, "Width", w, 0.02..=1.0, true);
-                        let mut x = *opacity as f64;
-                        slider(ui, "Opacity", &mut x, 0.0..=1.0, true);
-                        *opacity = x as f32;
-                    }
-                    Kind::Shape { form, x, y, w, h, color, width, fill, n, pinned } => {
-                        ui.label(RichText::new("Shape").size(17.0).strong());
-                        let old = *form;
-                        for row in [[(Form::Arrow, "Arrow"), (Form::Line, "Line"), (Form::Step, "Step")], [(Form::Box, "Box"), (Form::Ellipse, "Ellipse"), (Form::Marker, "Highlight")]] {
-                            choice(ui, form, &row);
-                        }
-                        if old != *form {
-                            // Start each one at a size that makes sense, around the same middle.
-                            let (cx, cy) = (*x + *w / 2.0, *y + *h / 2.0);
-                            let a = d_ratio;
-                            (*w, *h) = match form {
-                                Form::Arrow | Form::Line => (0.15, -0.15),
-                                Form::Box | Form::Ellipse => (0.3, 0.25),
-                                Form::Marker => (0.3, 0.06),
-                                Form::Step => (0.09 / a.max(1.0), 0.09 * a.min(1.0)),
-                            };
-                            (*x, *y) = (cx - *w / 2.0, cy - *h / 2.0);
-                            if *form == Form::Marker && *color == [255, 64, 64] {
-                                *color = [255, 225, 40];
-                            } else if old == Form::Marker && *color == [255, 225, 40] {
-                                *color = [255, 64, 64];
-                            }
-                            if *form == Form::Step {
-                                *n = steps + 1;
-                            }
-                        }
-                        ui.horizontal(|ui| {
-                            side_label(ui, "Colour");
-                            ui.color_edit_button_srgb(color);
-                            if matches!(form, Form::Box | Form::Ellipse) {
-                                ui.checkbox(fill, "Tint inside");
-                            }
-                        });
-                        match form {
-                            Form::Step => drop(ui.horizontal(|ui| {
-                                side_label(ui, "Number");
-                                ui.add(egui::DragValue::new(n).speed(0.1).range(0..=999));
-                            })),
-                            Form::Marker => {}
-                            _ => slider(ui, "Line", width, 0.002..=0.05, true),
-                        }
-                        ui.checkbox(pinned, "Move with the picture when it zooms");
-                        ui.label(RichText::new("Drag it on the picture. The dot changes its size and direction.").small().color(DIM));
-                    }
-                    Kind::Zoom { scale, follow, ease, tilt, .. } => {
-                        ui.label(RichText::new("Zoom").size(17.0).strong());
-                        slider(ui, "Amount", scale, 1.0..=5.0, true);
-                        choice(ui, follow, &[(false, "One place"), (true, "Follow mouse")]);
-                        let tip = if *follow { "The view glides after the mouse, and rests while the mouse stays near the middle." } else { "Drag the frame on the picture to choose where to look." };
-                        ui.label(RichText::new(tip).small().color(DIM));
-                        heading(ui, "MOVE");
-                        choice(ui, ease, &[(Ease::Smooth, "Smooth"), (Ease::Quick, "Quick"), (Ease::Gentle, "Gentle")]);
-                        choice(ui, ease, &[(Ease::Even, "Even"), (Ease::Spring, "Springy")]);
-                        heading(ui, "LEAN IN SPACE");
-                        for (l, v) in [("Sideways", &mut tilt.0), ("Back", &mut tilt.1)] {
-                            ui.horizontal(|ui| {
-                                side_label(ui, l);
-                                ui.add(Slider::new(v, -35.0..=35.0).max_decimals(0).suffix("°").trailing_fill(true));
-                            });
-                        }
-                        if *tilt != (0.0, 0.0) && ui.button("Straight").clicked() {
-                            *tilt = (0.0, 0.0);
-                        }
-                    }
-                    Kind::Blur { .. } => {
-                        ui.label(RichText::new("Blur").size(17.0).strong());
-                        ui.label(RichText::new("Drag the box over what you want to hide. Pull its corner to resize.").small().color(DIM));
-                    }
-                    Kind::Audio { volume, fade_in, fade_out, duck, .. } => {
-                        ui.label(RichText::new("Sound").size(17.0).strong());
-                        gain(ui, "Volume", volume);
-                        slider(ui, "Fade in", fade_in, 0.0..=10.0, false);
-                        slider(ui, "Fade out", fade_out, 0.0..=10.0, false);
-                        ui.checkbox(duck, "Lower it while someone talks");
-                    }
-                }
-                let now = d.player.time();
-                if let Some((x, y)) = o.kind.place().map(|(x, y)| (*x, *y)) {
-                    heading(ui, "MOVEMENT");
-                    let mut on = !o.path.is_empty();
-                    if ui.checkbox(&mut on, "Moves over time").changed() {
-                        o.path = if on { vec![[(now - o.start).clamp(0.0, o.dur), x, y]] } else { vec![] };
-                    }
-                    if on {
-                        ui.label(RichText::new(format!("{} stop{}. Move the playhead, then drag it to its next place.", o.path.len(), if o.path.len() == 1 { "" } else { "s" })).small().color(DIM));
-                    }
-                    if matches!(o.kind, Kind::Blur { .. }) {
-                        track = ui.button("Follow what is under it").on_hover_text("Finds the same spot in every frame and keeps the blur on it, also while scrolling").clicked();
-                    }
-                }
-                heading(ui, "TIME");
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Start").color(DIM));
-                    ui.add(egui::DragValue::new(&mut o.start).speed(0.05).range(0.0..=1e6).max_decimals(2).suffix(" s"));
-                    ui.label(RichText::new("Length").color(DIM));
-                    ui.add(egui::DragValue::new(&mut o.dur).speed(0.05).range(0.1..=1e6).max_decimals(2).suffix(" s"));
-                });
-                ui.add_space(8.0);
-                let gone = ui.button("Delete").clicked();
-                if track {
-                    self.track(id);
-                }
-                if gone {
-                    self.delete();
-                }
-            }
-            Sel::None => {
-                ui.label(RichText::new("Video").size(17.0).strong());
-                styled = style_panel(ui, &self.styles, &mut self.new_style, &mut self.set.style);
-                let d = self.doc.as_mut().unwrap();
-                heading(ui, "SHAPE");
-                for (a, l) in Aspect::ALL {
-                    ui.radio_value(&mut d.p.aspect, a, l);
-                }
-                heading(ui, "BACKGROUND");
-                let l = &mut d.p.look;
-                if choice(ui, &mut l.kind, &[(Back::Preset, "Ready"), (Back::Color, "Colour"), (Back::Picture, "Picture")]) | choice(ui, &mut l.kind, &[(Back::Moving, "Moving"), (Back::Screen, "Blurred screen")]) && l.padding == 0.0 {
-                    (l.padding, l.radius) = (0.05, 0.02);
-                }
-                match l.kind {
-                    Back::Preset => drop(ui.horizontal_wrapped(|ui| {
-                        for (i, (name, a, b)) in BACKDROPS.iter().enumerate() {
-                            let (r, resp) = ui.allocate_exact_size(vec2(23.0, 23.0), Sense::click());
-                            let c = |c: &[u8; 3]| Color32::from_rgb(c[0], c[1], c[2]);
-                            ui.painter().rect_filled(r, 6.0, c(a));
-                            ui.painter().rect_filled(Rect::from_min_max(r.center_top(), r.max), 6.0, c(b));
-                            if l.backdrop == i {
-                                ui.painter().rect_stroke(r, 6.0, Stroke::new(2.0, ACCENT), StrokeKind::Outside);
-                            }
-                            if resp.on_hover_text(*name).clicked() {
-                                l.backdrop = i;
-                                if l.padding == 0.0 && i > 0 {
-                                    (l.padding, l.radius) = (0.05, 0.02);
-                                }
-                            }
-                        }
-                    })),
-                    Back::Color | Back::Moving => drop(ui.horizontal(|ui| {
-                        ui.label(RichText::new("From").color(DIM));
-                        ui.color_edit_button_srgb(&mut l.colors[0]);
-                        ui.label(RichText::new("to").color(DIM));
-                        ui.color_edit_button_srgb(&mut l.colors[1]);
-                        if ui.small_button("Plain").on_hover_text("Use the first colour everywhere").clicked() {
-                            l.colors[1] = l.colors[0];
-                        }
-                    })),
-                    Back::Picture => {
-                        ui.horizontal(|ui| {
-                            pick_back = ui.button("Choose picture").clicked();
-                            let n = l.picture.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or("None yet".into());
-                            ui.add(egui::Label::new(RichText::new(n).small().color(DIM)).truncate());
-                        });
-                        slider(ui, "Blur", &mut l.blur, 0.0..=1.0, true);
-                    }
-                    Back::Screen => slider(ui, "Blur", &mut l.blur, 0.0..=1.0, true),
-                }
-                slider(ui, "Border", &mut l.padding, 0.0..=0.2, true);
-                slider(ui, "Corners", &mut l.radius, 0.0..=0.1, true);
-                slider(ui, "Shadow", &mut l.shadow, 0.0..=1.0, true);
-                heading(ui, "FRAME AROUND THE SCREEN");
-                let old = l.frame;
-                choice(ui, &mut l.frame, &[(Frame::None, "None"), (Frame::Window, "Window"), (Frame::Browser, "Browser")]);
-                choice(ui, &mut l.frame, &[(Frame::Laptop, "Laptop"), (Frame::Phone, "Phone")]);
-                if old != l.frame && l.padding < 0.03 {
-                    l.padding = 0.05;
-                }
-                if l.frame != Frame::None {
-                    ui.checkbox(&mut l.frame_light, "Light");
-                }
-                if l.frame == Frame::Browser {
-                    ui.add(egui::TextEdit::singleline(&mut l.address).hint_text("Address to show").desired_width(f32::INFINITY));
-                }
-                heading(ui, "PART TO EXPORT");
-                let mut mark = None;
-                ui.horizontal(|ui| {
-                    for (end, n, k) in [(false, "Start here", "I"), (true, "End here", "O")] {
-                        if ui.button(n).on_hover_text(format!("At the playhead. Key: {k}")).clicked() {
-                            mark = Some(end);
-                        }
-                    }
-                });
-                if let Some([a, b]) = d.p.part {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(format!("{} to {}", clock(a), clock(b))).color(DIM));
-                        if ui.small_button("Everything").clicked() {
-                            d.p.part = None;
-                        }
-                    });
-                }
-                marked = mark;
-                let l = &mut d.p.look;
-                heading(ui, "MOTION");
-                ui.checkbox(&mut l.motion_blur, "Motion blur").on_hover_text("Smears fast moves like a film camera. Exports take longer where something moves.");
-                if !d.p.markers.is_empty() {
-                    heading(ui, "CHAPTERS");
-                    let mut del = None;
-                    for (i, m) in d.p.markers.iter_mut().enumerate() {
-                        ui.horizontal(|ui| {
-                            if ui.add(egui::Button::new(RichText::new(clock(m.t)).monospace()).small()).clicked() {
-                                d.player.seek(m.t);
-                            }
-                            ui.add(egui::TextEdit::singleline(&mut m.name).desired_width(150.0));
-                            if ui.small_button("x").clicked() {
-                                del = Some(i);
-                            }
-                        });
-                    }
-                    if let Some(i) = del {
-                        d.p.markers.remove(i);
-                    }
-                    if ui.button("Copy for YouTube").clicked() {
-                        ui.ctx().copy_text(d.p.chapters());
-                    }
-                }
-            }
-        }
-        if let Some(end) = marked {
-            self.mark(end);
-        }
-        if let Some(s) = styled {
-            self.style(s);
-        }
-        if pick_back {
-            self.pick_picture(|p, f| p.look.picture = Some(f));
-        }
-    }
-    fn style(&mut self, act: StyleAct) {
-        use crate::styles;
-        let (Some(dir), Some(d)) = (styles::dir(), &mut self.doc) else { return };
-        let r = match act {
-            StyleAct::Use(n) => styles::load(&dir, &n).map(|s| {
-                let all = 0..d.p.clips.len();
-                s.apply(&mut d.p, all);
-                format!("{n} is on. Undo takes it off again")
-            }),
-            StyleAct::Save(n, items) => styles::Style::of(&d.p, None, items).save(&dir, &n).map(|_| format!("Saved as {n}")),
-            StyleAct::Delete(n) => {
-                styles::delete(&dir, &n);
-                if self.set.style.as_ref() == Some(&n) {
-                    self.set.style = None;
-                }
-                Ok(format!("{n} deleted"))
-            }
-        };
-        self.styles = styles::list(&dir);
-        match r {
-            Ok(s) => self.say(s),
-            Err(e) => self.fail(e),
-        }
-    }
-    fn pick_picture(&mut self, set: fn(&mut Project, PathBuf)) {
+    pub(super) fn pick_picture(&mut self, set: fn(&mut Project, PathBuf)) {
         self.job("Choosing a picture", move |_| {
             let f = rfd::FileDialog::new().add_filter("Pictures", &["png", "jpg", "jpeg", "webp", "bmp"]).pick_file();
             Ok(Box::new(move |app: &mut App| {
@@ -1047,7 +668,7 @@ impl App {
         });
     }
     /// Keeps a blur on the thing it covers.
-    fn track(&mut self, id: Id) {
+    pub(super) fn track(&mut self, id: Id) {
         let Some(d) = &self.doc else { return };
         let (p, file) = (d.p.clone(), d.file.clone());
         self.job("Following", move |prog| {
@@ -1066,119 +687,17 @@ impl App {
     }
 }
 
-/// Returns true when a pointer picture is to be chosen.
-fn mouse_panel(ui: &mut Ui, d: &mut Doc) -> bool {
-    ui.label(RichText::new("Mouse").size(17.0).strong());
-    let tracks: Vec<_> = d.p.clips.iter().filter_map(|c| d.p.media(c.media)?.mouse.as_ref()).filter_map(|f| crate::mouse::get(f)).collect();
-    if tracks.is_empty() {
-        ui.label(RichText::new("These clips have no recorded mouse path. Recordings made with this version of Zipreel have one.").color(DIM));
-        return false;
-    }
-    let clicks = tracks.iter().any(|t| !t.clicks.is_empty());
-    heading(ui, "FOLLOW THE MOUSE");
-    ui.horizontal(|ui| {
-        let tip = if clicks { "Zooms in around every click and follows the mouse there" } else { "No clicks were recorded. Wayland desktops keep them private." };
-        if ui.add_enabled(clicks, egui::Button::new("Zoom on clicks")).on_hover_text(tip).on_disabled_hover_text(tip).clicked() {
-            d.p.zoom_on_clicks(0..d.p.clips.len(), 1.8);
-        }
-        if ui.button("Follow all the time").on_hover_text("One zoom over the whole video").clicked() {
-            d.p.overlays.retain(|o| !matches!(o.kind, Kind::Zoom { follow: true, .. }));
-            let (id, dur) = (d.p.id(), d.p.main_len());
-            d.p.overlays.push(Overlay::new(id, 0.0, dur, Kind::zoom(1.6, true)));
-        }
-    });
-    let mut zooms: Vec<&mut f64> = d.p.overlays.iter_mut().filter_map(|o| if let Kind::Zoom { follow: true, scale, .. } = &mut o.kind { Some(scale) } else { None }).collect();
-    if let Some(first) = zooms.first().map(|z| **z) {
-        let mut z = first * 100.0;
-        ui.horizontal(|ui| {
-            side_label(ui, "Zoom");
-            if ui.add(Slider::new(&mut z, 110.0..=400.0).max_decimals(0).suffix("%").trailing_fill(true)).changed() {
-                zooms.iter_mut().for_each(|s| **s = z / 100.0);
-            }
-        });
-        ui.label(RichText::new("Each zoom is a purple bar on the timeline. Drag, trim or delete it there.").small().color(DIM));
-    }
-    let p = &mut d.p.pointer;
-    let pct = |ui: &mut Ui, l: &str, v: &mut f64, r: std::ops::RangeInclusive<f64>| {
-        let mut k = *v * 100.0;
-        ui.horizontal(|ui| {
-            side_label(ui, l);
-            if ui.add(Slider::new(&mut k, r).max_decimals(0).suffix("%").trailing_fill(true)).changed() {
-                *v = k / 100.0;
-            }
-        });
-    };
-    heading(ui, "POINTER");
-    ui.checkbox(&mut p.show, "Show the pointer");
-    if p.show {
-        pct(ui, "Size", &mut p.size, 50.0..=400.0);
-        ui.checkbox(&mut p.hide_idle, "Hide it while it rests");
-    }
-    let mut pick = false;
-    if p.show {
-        choice(ui, &mut p.arrow, &[(Arrow::Dark, "Dark"), (Arrow::Light, "Light"), (Arrow::Dot, "Dot"), (Arrow::Picture, "Own")]);
-        if p.arrow == Arrow::Picture {
-            ui.horizontal(|ui| {
-                pick = ui.button("Choose picture").on_hover_text("A PNG with a clear background").clicked();
-                let n = p.picture.as_ref().and_then(|f| f.file_name()).map_or("None yet".into(), |n| n.to_string_lossy().into_owned());
-                ui.add(egui::Label::new(RichText::new(n).small().color(DIM)).truncate());
-            });
-            pct(ui, "Tip across", &mut p.tip.0, 0.0..=100.0);
-            pct(ui, "Tip down", &mut p.tip.1, 0.0..=100.0);
-        }
-    }
-    pct(ui, "Smoothing", &mut p.smooth, 0.0..=100.0);
-    heading(ui, "CLICKS");
-    choice(ui, &mut p.click, &[(Click::None, "None"), (Click::Ring, "Ring"), (Click::Ripple, "Ripple")]);
-    let mut loud = p.sound as f64;
-    pct(ui, "Sound", &mut loud, 0.0..=100.0);
-    p.sound = loud as f32;
-    heading(ui, "HIGHLIGHT");
-    choice(ui, &mut p.highlight, &[(Highlight::None, "None"), (Highlight::Glow, "Glow"), (Highlight::Spotlight, "Spotlight")]);
-    if p.click != Click::None || p.highlight == Highlight::Glow {
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Colour").color(DIM));
-            ui.color_edit_button_srgb(&mut p.color);
-        });
-    }
-    if d.p.media.iter().any(|m| m.keys.is_some()) {
-        let k = &mut d.p.keys;
-        heading(ui, "SHORTCUTS YOU PRESSED");
-        ui.checkbox(&mut k.show, "Show them");
-        if k.show {
-            ui.checkbox(&mut k.only_shortcuts, "Leave out single keys like Enter");
-            choice(ui, &mut k.light, &[(false, "Dark"), (true, "Light")]);
-            pct(ui, "Size", &mut k.size, 2.0..=12.0);
-            pct(ui, "Across", &mut k.x, 5.0..=95.0);
-            pct(ui, "Height", &mut k.y, 5.0..=95.0);
-        }
-    }
-    pick
-}
-fn tune_panel(ui: &mut Ui, name: &str, t: &mut Tune, slider: &dyn Fn(&mut Ui, &str, &mut f64, std::ops::RangeInclusive<f64>, bool)) {
-    egui::CollapsingHeader::new(name).default_open(*t != Tune::default()).show(ui, |ui| {
-        ui.spacing_mut().indent = 0.0;
-        for (l, v) in [("Brightness", &mut t.light), ("Contrast", &mut t.contrast), ("Colour", &mut t.colour), ("Warmth", &mut t.warmth)] {
-            slider(ui, l, v, -1.0..=1.0, true);
-        }
-        if ui.add_enabled(*t != Tune::default(), egui::Button::new("Reset")).clicked() {
-            *t = Tune::default();
-        }
-    });
-}
-
 fn pauses_panel(ui: &mut Ui, d: &mut Doc) {
     let Some(s) = &mut d.pauses else { return };
-    ui.label(RichText::new("Remove pauses").size(17.0).strong());
-    ui.label(RichText::new("The parts marked red on the timeline will be cut.").small().color(DIM));
+    title(ui, icons::EAR, "Cut pauses");
+    note(ui, "The parts marked red on the timeline will be cut.");
     ui.add_space(6.0);
-    let row = |ui: &mut Ui, l: &str, w: Slider| {
-        ui.label(RichText::new(l).color(DIM));
-        ui.add(w.trailing_fill(true));
-    };
-    row(ui, "How quiet counts as a pause", Slider::new(&mut s.sensitivity, 0.0..=1.0).show_value(false));
-    row(ui, "Shortest pause to cut", Slider::new(&mut s.min_len, 0.3..=3.0).max_decimals(1).suffix(" s"));
-    row(ui, "Breathing room to keep", Slider::new(&mut s.keep, 0.0..=0.5).max_decimals(2).suffix(" s"));
+    let mut quiet = s.sensitivity as f64;
+    slide(ui, "Quietness", &mut quiet, 0.0..=1.0, Unit::Percent);
+    s.sensitivity = quiet as f32;
+    slide(ui, "Shortest", &mut s.min_len, 0.3..=3.0, Unit::Seconds);
+    slide(ui, "Keep", &mut s.keep, 0.0..=0.5, Unit::Seconds);
+    note(ui, "Quietness is how soft counts as silence. Keep leaves some breathing room.");
     let key = (s.sensitivity, s.min_len, s.keep, d.p.clips.len());
     if s.key != Some(key) {
         s.key = Some(key);
@@ -1190,7 +709,7 @@ fn pauses_panel(ui: &mut Ui, d: &mut Doc) {
     ui.add_space(6.0);
     let mut close = false;
     ui.horizontal(|ui| {
-        if ui.add_enabled_ui(!s.found.is_empty(), |ui| primary(ui, "Cut them")).inner.clicked() {
+        if ui.add_enabled_ui(!s.found.is_empty(), |ui| primary_icon(ui, icons::SCISSORS, "Cut them")).inner.clicked() {
             // Back to front, so earlier positions stay valid.
             for &(a, b) in s.found.iter().rev() {
                 d.p.cut(a, b);
@@ -1207,128 +726,3 @@ fn pauses_panel(ui: &mut Ui, d: &mut Doc) {
     }
 }
 
-/// The name in front of a slider, always equally wide so the sliders line up.
-pub(super) fn side_label(ui: &mut Ui, text: &str) {
-    ui.allocate_ui_with_layout(vec2(74.0, 20.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-        ui.set_min_width(74.0);
-        ui.label(RichText::new(text).color(DIM));
-    });
-}
-
-/// Font, outline, plate and animation, for titles and captions alike.
-pub(super) fn text_look(ui: &mut Ui, l: &mut TextLook, backing: &mut bool, fonts: &Mutex<Vec<String>>, title: bool) {
-    ui.horizontal(|ui| {
-        side_label(ui, "Font");
-        egui::ComboBox::from_id_salt("font").selected_text(&l.font).width(150.0).height(340.0).show_ui(ui, |ui| {
-            for f in fonts.lock().unwrap().iter() {
-                ui.selectable_value(&mut l.font, f.clone(), f);
-            }
-        });
-    });
-    ui.horizontal(|ui| {
-        ui.toggle_value(&mut l.bold, "Bold");
-        ui.toggle_value(&mut l.italic, "Italic");
-        ui.toggle_value(&mut l.upper, "CAPITALS");
-    });
-    if title {
-        choice(ui, &mut l.align, &[(Align::Left, "Left"), (Align::Middle, "Middle"), (Align::Right, "Right")]);
-    }
-    let pct = |ui: &mut Ui, name: &str, v: &mut f64, most: f64| {
-        let mut k = *v * 100.0;
-        if ui.add(Slider::new(&mut k, 0.0..=most).max_decimals(0).suffix("%").trailing_fill(true)).on_hover_text(name).changed() {
-            *v = k / 100.0;
-        }
-    };
-    ui.horizontal(|ui| {
-        side_label(ui, "Outline");
-        pct(ui, "Outline", &mut l.outline, 20.0);
-    });
-    if l.outline > 0.0 {
-        ui.horizontal(|ui| {
-            side_label(ui, "");
-            ui.color_edit_button_srgb(&mut l.outline_color);
-        });
-    }
-    ui.horizontal(|ui| {
-        ui.checkbox(backing, "Plate behind");
-        if *backing {
-            ui.color_edit_button_srgb(&mut l.plate);
-        }
-    });
-    if *backing {
-        ui.horizontal(|ui| {
-            side_label(ui, "Strength");
-            pct(ui, "Plate strength", &mut l.plate_alpha, 100.0);
-        });
-    } else {
-        ui.checkbox(&mut l.shadow, "Soft shadow");
-    }
-    if title {
-        heading(ui, "ANIMATION");
-        choice(ui, &mut l.anim, &[(Anim::None, "None"), (Anim::Fade, "Fade"), (Anim::Slide, "Slide")]);
-        choice(ui, &mut l.anim, &[(Anim::Pop, "Pop"), (Anim::Type, "Typing"), (Anim::Words, "Words")]);
-    }
-}
-
-enum StyleAct {
-    Use(String),
-    Save(String, bool),
-    Delete(String),
-}
-/// Saved styles: use one, keep this one, or choose one for new recordings.
-fn style_panel(ui: &mut Ui, own: &[String], new: &mut Option<(String, bool)>, always: &mut Option<String>) -> Option<StyleAct> {
-    use crate::styles;
-    let mut act = None;
-    heading(ui, "STYLE");
-    ui.horizontal(|ui| {
-        egui::ComboBox::from_id_salt("style").selected_text("Use a style").width(150.0).show_ui(ui, |ui| {
-            for n in own.iter().map(|s| s.as_str()).chain(styles::READY.into_iter().filter(|r| !own.iter().any(|o| o == r))) {
-                if ui.selectable_label(false, n).clicked() {
-                    act = Some(StyleAct::Use(n.into()));
-                }
-            }
-        });
-        if ui.button("Save this").on_hover_text("Keep this look, sound and layout for other videos").clicked() {
-            *new = Some((String::new(), false));
-        }
-    });
-    if let Some((name, items)) = new {
-        ui.add(egui::TextEdit::singleline(name).hint_text("Name, like My channel").desired_width(f32::INFINITY));
-        ui.checkbox(items, "With texts, pictures and shapes").on_hover_text("For a logo, an intro title or an ending that every video has");
-        let n = styles::tidy(name);
-        let old = own.contains(&n);
-        let mut done = false;
-        ui.horizontal(|ui| {
-            if ui.add_enabled(!n.is_empty(), egui::Button::new(if old { "Replace" } else { "Save" })).clicked() {
-                act = Some(StyleAct::Save(n, *items));
-                done = true;
-            }
-            done |= ui.button("Cancel").clicked();
-        });
-        if done {
-            *new = None;
-        }
-    }
-    ui.horizontal(|ui| {
-        ui.label(RichText::new("New recordings").small().color(DIM));
-        egui::ComboBox::from_id_salt("always").selected_text(always.as_deref().unwrap_or("Plain")).width(110.0).show_ui(ui, |ui| {
-            ui.selectable_value(always, None, "Plain");
-            for n in own.iter().map(|s| s.as_str()).chain(styles::READY) {
-                ui.selectable_value(always, Some(n.to_string()), n);
-            }
-        });
-    });
-    if !own.is_empty() {
-        egui::CollapsingHeader::new(RichText::new("Delete styles").small().color(DIM)).show(ui, |ui| {
-            for n in own {
-                ui.horizontal(|ui| {
-                    if ui.small_button("Delete").clicked() {
-                        act = Some(StyleAct::Delete(n.clone()));
-                    }
-                    ui.label(n);
-                });
-            }
-        });
-    }
-    act
-}

@@ -1,7 +1,14 @@
 //! The window: record page, edit page, and everything that ties them together.
+mod bar;
+mod commands;
 mod edit_view;
 mod words_view;
 mod export_view;
+pub mod icons;
+mod item_view;
+mod look_view;
+mod saving;
+mod settings_view;
 mod record_view;
 mod sound_view;
 pub mod theme;
@@ -51,6 +58,8 @@ struct Active {
     /// Recording time when the user came back to this window.
     back: Option<f64>,
     away: bool,
+    /// Chapters marked on the way.
+    marks: Vec<f64>,
     drawing: Drawing,
 }
 /// The drawing board on the screen; it goes when the recording ends.
@@ -85,10 +94,15 @@ enum Sel {
     Clip(Id),
     Overlay(Id),
 }
-/// What the right side shows while nothing is selected.
+/// What the right side shows.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Side {
-    Project,
+    Look,
+    Themes,
+    /// Whatever is selected.
+    Item,
+    Camera,
+    Chapters,
     Mouse,
     Words,
     Sound,
@@ -98,6 +112,16 @@ struct Doc {
     p: Project,
     file: PathBuf,
     committed: Project,
+    /// What is in the project file.
+    kept: Project,
+    /// Never saved by the user.
+    fresh: bool,
+    /// The selected stretch of the timeline.
+    region: Option<[f64; 2]>,
+    /// The selection that the side panel knows about.
+    shown: Sel,
+    /// Camera changes go to every clip.
+    every: bool,
     undo: Vec<Project>,
     redo: Vec<Project>,
     quiet_since: Instant,
@@ -115,7 +139,7 @@ struct Doc {
 impl Doc {
     fn new(p: Project, file: PathBuf, ctx: &Context) -> Doc {
         let player = Player::new(Arc::new(p.clone()), ctx.clone());
-        Doc { committed: p.clone(), sent: p.clone(), file, undo: vec![], redo: vec![], quiet_since: Instant::now(), sel: Sel::None, player, tex: None, tl: Default::default(), drag: None, pauses: None, side: Side::Project, words: Default::default(), voice: None, p }
+        Doc { committed: p.clone(), kept: p.clone(), fresh: !file.exists(), region: None, shown: Sel::None, every: true, sent: p.clone(), file, undo: vec![], redo: vec![], quiet_since: Instant::now(), sel: Sel::None, player, tex: None, tl: Default::default(), drag: None, pauses: None, side: Side::Look, words: Default::default(), voice: None, p }
     }
     /// Imported sound and other working files of this project.
     fn cache(&self) -> PathBuf {
@@ -123,7 +147,7 @@ impl Doc {
     }
     /// Every state in the history must know about a new helper file.
     fn everywhere(&mut self, f: impl Fn(&mut Project)) {
-        for p in self.undo.iter_mut().chain(&mut self.redo).chain([&mut self.committed, &mut self.p]) {
+        for p in self.undo.iter_mut().chain(&mut self.redo).chain([&mut self.committed, &mut self.kept, &mut self.p]) {
             f(p);
         }
     }
@@ -163,7 +187,25 @@ pub struct App {
     /// The window was asked to close while an export is running.
     ask_quit: bool,
     quitting: bool,
-    styles: Vec<String>,
+    themes: Vec<look_view::Theme>,
+    /// The user's own backgrounds.
+    backs: Vec<PathBuf>,
+    renaming: Option<(String, String)>,
+    /// Name and picture of the projects on the record page.
+    cards: std::collections::HashMap<PathBuf, (String, PathBuf)>,
+    /// What waits for an answer about unsaved work.
+    asking: Option<saving::Then>,
+    /// Everything is saved or given up: the window may close.
+    leaving: bool,
+    /// The search box: its text and the chosen line.
+    finder: Option<(String, usize)>,
+    polish: Option<commands::Polish>,
+    show_settings: bool,
+    show_keys: bool,
+    bar: bar::Bar,
+    /// When to put the window back once more, and where.
+    settle: Option<(Instant, Option<egui::Pos2>)>,
+    marked: Option<Instant>,
     /// A name being typed for a new style, and whether texts and pictures go with it.
     new_style: Option<(String, bool)>,
     copied: Option<edit_view::Copied>,
@@ -178,8 +220,6 @@ pub struct App {
     normal_size: egui::Vec2,
     window: Option<usize>,
 }
-
-const SMALL: egui::Vec2 = egui::vec2(430.0, 64.0);
 
 /// Ctrl+Alt+R and Ctrl+Alt+P work from any app (Windows and X11). `zipreel toggle` covers Wayland.
 fn remote_control(ctx: &Context) -> ((Receiver<Remote>, std::sync::mpsc::Sender<Remote>), Option<global_hotkey::GlobalHotKeyManager>, bool) {
@@ -218,7 +258,7 @@ fn remote_control(ctx: &Context) -> ((Receiver<Remote>, std::sync::mpsc::Sender<
 
 pub fn run(open: Option<PathBuf>) -> Res<()> {
     let icon = image::load_from_memory(include_bytes!("../../assets/icon.png")).map(|i| i.to_rgba8()).ok();
-    let mut vp = egui::ViewportBuilder::default().with_title("Zipreel").with_app_id("zipreel").with_inner_size([1240.0, 780.0]).with_min_inner_size([420.0, 60.0]);
+    let mut vp = egui::ViewportBuilder::default().with_title("Zipreel").with_app_id("zipreel").with_inner_size([1280.0, 800.0]).with_min_inner_size([900.0, 560.0]).with_transparent(true);
     if let Some(i) = icon {
         vp = vp.with_icon(egui::IconData { width: i.width(), height: i.height(), rgba: i.into_raw() });
     }
@@ -259,6 +299,16 @@ impl App {
         });
         let (remote, keys, keys_ok) = remote_control(&ctx);
         let set = Settings::load();
+        let backs = look_view::own_pictures().into_iter().filter(|b| !set.hidden.contains(b)).collect();
+        #[cfg(target_os = "linux")]
+        {
+            use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+            match cc.window_handle().map(|h| h.as_raw()) {
+                Ok(RawWindowHandle::Xlib(h)) => capture::set_own_window(h.window as u32),
+                Ok(RawWindowHandle::Xcb(h)) => capture::set_own_window(h.window.get()),
+                _ => {}
+            }
+        }
         if set.gpu {
             look_for_card(&ctx);
         }
@@ -285,7 +335,19 @@ impl App {
             show_queue: false,
             ask_quit: false,
             quitting: false,
-            styles: crate::styles::dir().map(|d| crate::styles::list(&d)).unwrap_or_default(),
+            themes: look_view::all_themes(),
+            backs,
+            renaming: None,
+            cards: Default::default(),
+            asking: None,
+            leaving: false,
+            finder: None,
+            polish: None,
+            show_settings: false,
+            show_keys: false,
+            bar: Default::default(),
+            settle: None,
+            marked: None,
             new_style: None,
             copied: None,
             fonts: { let f: Arc<Mutex<Vec<String>>> = Default::default(); let g = f.clone(); std::thread::spawn(move || { let v = crate::text::Fonts::families(); *g.lock().unwrap() = v; }); f },
@@ -294,7 +356,7 @@ impl App {
             later: remote.1,
             _keys: keys,
             keys_ok,
-            normal_size: egui::vec2(1240.0, 780.0),
+            normal_size: egui::vec2(1280.0, 800.0),
             window: None,
             ctx,
         };
@@ -304,11 +366,11 @@ impl App {
             for d in &lost {
                 a.set.add_recent(d.join("project.zipreel"));
             }
-            a.say("A recording was cut short. It is the first one under Recent.");
+            a.say("A recording was cut short. It is the first one under Your videos.");
         }
         if let Some(f) = open {
             let f = std::path::absolute(&f).unwrap_or(f);
-            if f.extension().is_some_and(|e| e == "zipreel") { a.open_project(&f) } else { a.import(vec![f]) }
+            if f.extension().is_some_and(|e| e == "zipreel") { a.open_project(&f) } else if f.extension().is_some_and(|e| e == crate::styles::PARCEL) { a.take_theme(&f) } else { a.import(vec![f]) }
         }
         a
     }
@@ -336,6 +398,7 @@ impl App {
 
     /// Look for screens, cameras and microphones without holding up the window.
     fn look(&mut self) {
+        self.cards.clear();
         if self.found_rx.is_some() {
             return;
         }
@@ -385,6 +448,7 @@ impl App {
             portal_token: self.set.portal_token.clone().filter(|_| self.set.remember_share),
         };
         let mic = self.mic.as_ref().filter(|_| self.set.mic).map(|m| m.1.clone());
+        mic.iter().for_each(|m| m.mute(false));
         let system = self.system.clone().filter(|_| self.set.system);
         let cameras: Vec<_> = self.cameras.iter().map(|c| c.1.clone()).collect();
         let known = (!t.system_picker).then_some(area);
@@ -396,7 +460,7 @@ impl App {
         let ctx = self.ctx.clone();
         std::thread::spawn(move || {
             let r = Recording::start(s, mic.as_deref(), system.as_deref(), &cameras);
-            let _ = tx.send(r.map(|rec| Active { rec, mic, system, cameras, area: known, back: None, away: false, drawing: Default::default() }));
+            let _ = tx.send(r.map(|rec| Active { rec, mic, system, cameras, area: known, back: None, away: false, marks: vec![], drawing: Default::default() }));
             ctx.request_repaint();
         });
         self.rec = Rec::Starting(rx);
@@ -413,33 +477,20 @@ impl App {
             return self.fail(e);
         }
         let wait = self.set.start_at.map(until);
-        if wait.is_none() && (!self.set.countdown || self.found.targets.system_picker) {
+        if wait.is_none() && self.found.targets.system_picker {
             return self.start_recording();
         }
         self.screen.close();
+        if wait.is_none() && !self.set.countdown {
+            // Just long enough for this window to become the bar before the first frame is taken.
+            let now = Instant::now();
+            self.rec = Rec::Countdown(now.checked_sub(COUNT - Duration::from_millis(450)).unwrap_or(now));
+            return self.shrink();
+        }
         // A planned start counts down as well, so that it falls on the minute.
         self.rec = Rec::Countdown(Instant::now() + wait.unwrap_or_default().saturating_sub(COUNT));
         self.shrink();
     }
-    /// Become a small bar that stays on top. On Windows it is invisible to the recording.
-    fn shrink(&mut self) {
-        if let Some(r) = self.ctx.input(|i| i.viewport().inner_rect) {
-            if r.width() > SMALL.x + 100.0 {
-                self.normal_size = r.size();
-            }
-        }
-        for c in [VC::ContentProtected(true), VC::InnerSize(SMALL), VC::WindowLevel(egui::WindowLevel::AlwaysOnTop)] {
-            self.ctx.send_viewport_cmd(c);
-        }
-    }
-    fn unshrink(&mut self) {
-        // One planned start is one recording.
-        self.set.start_at = None;
-        for c in [VC::ContentProtected(false), VC::Minimized(false), VC::WindowLevel(egui::WindowLevel::Normal), VC::InnerSize(self.normal_size), VC::Focus] {
-            self.ctx.send_viewport_cmd(c);
-        }
-    }
-
     /// A small window of its own, like the notes.
     fn helper(&mut self, args: &[&str]) {
         self.helpers.retain_mut(|c| matches!(c.try_wait(), Ok(None)));
@@ -467,19 +518,21 @@ impl App {
     /// `here`: stopped from this window, so its appearance at the end can be trimmed off.
     fn stop_recording(&mut self, here: bool) {
         let Rec::Active(a) = std::mem::replace(&mut self.rec, Rec::Stopping) else { return };
+        let away = self.bar.away;
         self.unshrink();
         let dir = a.rec.dir.clone();
         if let Some(t) = a.rec.portal_token.clone() {
             self.set.portal_token = Some(t);
         }
         self.job("Finishing the recording", move |_| {
-            let good = a.back.filter(|_| here && cfg!(not(windows))).map(|t| (t - 0.4).max(0.5));
+            let good = a.back.filter(|_| here && away).map(|t| (t - 0.4).max(0.5));
             let failed = a.rec.error.lock().unwrap().clone();
+            let marks = a.marks;
             let r = a.rec.stop(a.mic.as_deref(), a.system.as_deref(), &a.cameras, good);
             Ok(Box::new(move |app: &mut App| {
                 app.rec = Rec::Idle;
                 match r {
-                    Ok(m) => app.finished(&dir, m),
+                    Ok(m) => app.finished(&dir, m, &marks),
                     Err(e) => app.fail(e),
                 }
                 if let Some(e) = failed {
@@ -488,7 +541,8 @@ impl App {
             }))
         });
     }
-    fn discard_recording(&mut self) {
+    /// `again`: starts a new one right away.
+    fn discard_recording(&mut self, again: bool) {
         let Rec::Active(a) = std::mem::replace(&mut self.rec, Rec::Stopping) else { return };
         self.unshrink();
         self.job("Discarding", move |_| {
@@ -498,15 +552,18 @@ impl App {
                 let _ = std::fs::remove_file(dir.join(f));
             }
             let _ = std::fs::remove_dir(&dir);
-            Ok(Box::new(|app: &mut App| {
+            Ok(Box::new(move |app: &mut App| {
                 app.rec = Rec::Idle;
-                app.say("Recording discarded");
+                if again { app.begin() } else { app.say("Recording deleted") }
             }))
         });
     }
 
-    fn finished(&mut self, dir: &Path, m: Manifest) {
-        // With a project open, a new take lands at the end of it.
+    fn finished(&mut self, dir: &Path, m: Manifest, marks: &[f64]) {
+        // Only when the user wants that does a new take land at the end of the open project.
+        if !self.set.join && self.doc.is_some() {
+            self.close_project();
+        }
         if self.doc.is_none() {
             let name = dir.file_name().unwrap_or_default().to_string_lossy().into_owned();
             let mut p = Project::new(&name);
@@ -533,10 +590,18 @@ impl App {
         if self.set.auto_zoom {
             d.p.zoom_on_clicks(end..end + 1, 1.8);
         }
-        d.sel = Sel::Clip(c);
+        // The look comes first: it is what most videos need next.
+        (d.sel, d.shown, d.side, d.region, d.tl.fit) = (Sel::Clip(c), Sel::Clip(c), Side::Look, None, true);
         let at = d.p.clip_start(end);
+        for t in marks.iter().filter(|t| **t < m.good_until.unwrap_or(m.duration)) {
+            let n = d.p.markers.len() + 1;
+            d.p.markers.push(Marker { t: at + t, name: format!("Chapter {n}") });
+        }
         d.player.seek(at);
         let file = d.file.clone();
+        // One undo must not take the recording itself away.
+        d.committed = d.p.clone();
+        let _ = d.keep();
         self.page = Page::Edit;
         self.set.add_recent(file);
         self.clean_voice(id);
@@ -547,8 +612,13 @@ impl App {
         let Some(d) = &self.doc else { return };
         let (file, Some(m)) = (d.file.clone(), d.p.media(id)) else { return };
         let Some(mic) = m.mic.clone().filter(|_| m.mic_clean.is_none()) else { return self.dry_voice() };
+        let fresh = d.fresh;
         self.job("Removing background noise", move |_| {
             if wave::get(&mic).is_some_and(|w| w.peaks().iter().all(|&p| p < 3)) {
+                if !fresh {
+                    // Said already, when it was recorded.
+                    return Ok(Box::new(|_: &mut App| ()));
+                }
                 return Err("Your microphone recorded only silence. Check that it is not muted before the next take.".into());
             }
             let out = if mic.file_name().is_some_and(|n| n == "mic.wav") { mic.with_file_name("mic.clean.wav") } else { mic.with_extension("clean.wav") };
@@ -560,7 +630,7 @@ impl App {
                             m.mic_clean = Some(out.clone());
                         }
                     });
-                    let _ = d.p.save(&d.file);
+                    let _ = d.keep();
                 }
                 app.dry_voice();
             }))
@@ -570,12 +640,24 @@ impl App {
     // ---- projects ----------------------------------------------------------
 
     fn open_project(&mut self, file: &Path) {
-        match Project::load(file) {
+        // Edits that were never saved come back.
+        let draft = saving::draft(file);
+        let kept = Project::load(file);
+        let back = draft.exists().then(|| Project::load(&draft).ok()).flatten();
+        let again = back.is_some();
+        match back.map_or(kept.clone(), Ok) {
             Ok(p) => {
                 self.close_project();
                 let missing = p.media.iter().filter(|m| m.video.as_ref().or(m.system.as_ref()).is_some_and(|f| !f.exists())).count();
                 let ids: Vec<Id> = p.media.iter().filter(|m| m.mic.is_some()).map(|m| m.id).collect();
-                self.doc = Some(Doc::new(p, file.to_path_buf(), &self.ctx));
+                let mut d = Doc::new(p, file.to_path_buf(), &self.ctx);
+                if let Ok(k) = kept {
+                    d.kept = k;
+                }
+                if again && d.unsaved() {
+                    self.say(if d.fresh { "Here is your unsaved project" } else { "Your unsaved changes from last time are here. Save to keep them." });
+                }
+                self.doc = Some(d);
                 self.find_scripts();
                 self.page = Page::Edit;
                 self.set.add_recent(file.to_path_buf());
@@ -592,7 +674,7 @@ impl App {
     }
     /// Opens a recording folder, including one left behind by a crash.
     fn open_folder(&mut self, dir: &Path) {
-        if dir.join("project.zipreel").exists() {
+        if dir.join("project.zipreel").exists() || saving::draft(&dir.join("project.zipreel")).exists() {
             return self.open_project(&dir.join("project.zipreel"));
         }
         let dir = dir.to_path_buf();
@@ -600,16 +682,12 @@ impl App {
             let m = record::load_manifest(&dir)?;
             Ok(Box::new(move |app: &mut App| {
                 app.close_project();
-                app.finished(&dir, m);
+                app.finished(&dir, m, &[]);
             }))
         });
     }
     fn close_project(&mut self) {
-        if let Some(d) = self.doc.take() {
-            if !d.p.clips.is_empty() || !d.p.overlays.is_empty() {
-                let _ = d.p.save(&d.file);
-            }
-        }
+        self.doc = None;
         self.page = Page::Record;
     }
 
@@ -684,6 +762,7 @@ impl App {
     // ---- every frame -------------------------------------------------------
 
     fn tick(&mut self) {
+        self.settle();
         if self.set.gpu && crate::card::lost() {
             look_for_card(&self.ctx);
         }
@@ -708,6 +787,11 @@ impl App {
         while let Ok(r) = self.remote.try_recv() {
             match (r, &self.rec) {
                 (Remote::Toggle, Rec::Idle) => {
+                    // From another app nobody can answer a question, so the work is saved.
+                    if !self.set.join && self.doc.as_ref().is_some_and(|d| d.unsaved()) && !self.save() {
+                        continue;
+                    }
+                    self.asking = None;
                     self.page = Page::Record;
                     self.inputs();
                     self.begin();
@@ -722,7 +806,7 @@ impl App {
         match &mut self.rec {
             Rec::Countdown(t) if t.elapsed() >= COUNT => {
                 // Out of the way before the first frame is taken.
-                if cfg!(not(windows)) {
+                if self.bar.away {
                     self.ctx.send_viewport_cmd(VC::Minimized(true));
                     if t.elapsed() < Duration::from_millis(3250) {
                         self.ctx.request_repaint_after(Duration::from_millis(30));
@@ -736,7 +820,7 @@ impl App {
                 Ok(Ok(a)) => {
                     self.rec = Rec::Active(Box::new(a));
                     self.shrink();
-                    if cfg!(not(windows)) {
+                    if self.bar.away {
                         self.ctx.send_viewport_cmd(VC::Minimized(true));
                     }
                 }
@@ -749,7 +833,7 @@ impl App {
             },
             Rec::Active(a) => {
                 let (min, focus) = self.ctx.input(|i| (i.viewport().minimized == Some(true), i.viewport().focused == Some(true)));
-                if min || !focus {
+                if min || !focus || !self.bar.away {
                     a.away = true;
                     a.back = None;
                 } else if a.away && a.back.is_none() {
@@ -771,7 +855,26 @@ impl App {
             self.set.save();
             self.saved = self.set.clone();
         }
-        self.queue_tick();
+        if self.ctx.input(|i| i.viewport().close_requested()) && !self.leaving && matches!(self.rec, Rec::Idle) && self.doc.as_ref().is_some_and(|d| d.unsaved()) {
+            self.ctx.send_viewport_cmd(VC::CancelClose);
+            self.leave(saving::Then::Quit);
+        } else {
+            self.queue_tick();
+        }
+        if let Some(d) = &mut self.doc {
+            if d.sel != d.shown {
+                // A title or a zoom shows its own settings. A clip does not push away what the user is looking at.
+                match d.sel {
+                    Sel::Overlay(_) => d.side = Side::Item,
+                    Sel::None if d.side == Side::Item => d.side = Side::Look,
+                    _ => {}
+                }
+                if d.sel != Sel::None {
+                    d.words.sel = None;
+                }
+                d.shown = d.sel;
+            }
+        }
         self.voice_tick();
         self.sync_doc();
     }
@@ -835,7 +938,7 @@ impl App {
                 d.undo.remove(0);
             }
             d.redo.clear();
-            if let Err(e) = d.p.save(&d.file) {
+            if let Err(e) = d.keep() {
                 self.fail(e);
             }
         } else {
@@ -883,18 +986,26 @@ impl App {
     fn shortcuts(&mut self) {
         let ctx = self.ctx.clone();
         let hit = |m: Modifiers, k: Key| ctx.input_mut(|i| i.consume_key(m, k));
-        if hit(Modifiers::COMMAND, Key::O) {
-            self.pick_files();
+        if self.export.is_some() || self.show_queue || self.asking.is_some() || self.polish.is_some() || self.renaming.is_some() || self.finder.is_some() || self.show_keys || self.show_settings {
+            return;
         }
-        if ctx.text_edit_focused() || self.export.is_some() || self.show_queue {
+        for (m, k, act) in [(Modifiers::COMMAND, Key::O, "media"), (Modifiers::COMMAND, Key::S, "save"), (Modifiers::COMMAND, Key::Comma, "settings"), (Modifiers::NONE, Key::F1, "keys")] {
+            if hit(m, k) {
+                self.run(act);
+            }
+        }
+        if hit(Modifiers::COMMAND, Key::K) {
+            self.finder = Some(Default::default());
+        }
+        if ctx.text_edit_focused() {
             return;
         }
         if self.page == Page::Edit {
             if hit(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z) || hit(Modifiers::COMMAND, Key::Y) {
-                self.doc.iter_mut().for_each(|d| d.step(false));
+                self.run("redo");
             }
             if hit(Modifiers::COMMAND, Key::Z) {
-                self.doc.iter_mut().for_each(|d| d.step(true));
+                self.run("undo");
             }
             if hit(Modifiers::COMMAND, Key::E) {
                 self.open_export();
@@ -905,47 +1016,74 @@ impl App {
     }
 
     fn top_bar(&mut self, ui: &mut egui::Ui) {
+        use egui::RichText;
+        let p = pal();
         ui.horizontal_centered(|ui| {
             ui.add_space(6.0);
             logo(ui);
-            ui.label(egui::RichText::new("Zipreel").size(17.0).strong().color(egui::Color32::from_rgb(255, 246, 238)));
-            ui.add_space(14.0);
-            for (p, l) in [(Page::Record, "Record"), (Page::Edit, "Edit")] {
-                if tab(ui, self.page == p, l).clicked() && self.page != p {
-                    if let Some(d) = &self.doc {
-                        d.player.play(false);
-                    }
-                    self.page = p;
-                    self.look();
-                }
+            ui.label(RichText::new("Zipreel").size(16.0).strong());
+            ui.add_space(12.0);
+            let mut page = self.page;
+            ui.allocate_ui(egui::vec2(168.0, 30.0), |ui| choice(ui, &mut page, &[(Page::Record, "Record"), (Page::Edit, "Edit")]));
+            if page != self.page {
+                self.doc.iter().for_each(|d| d.player.play(false));
+                self.page = page;
+                self.look();
             }
+            let mut act = "";
             if let (Page::Edit, Some(d)) = (self.page, &mut self.doc) {
-                ui.add_space(14.0);
-                ui.add(egui::TextEdit::singleline(&mut d.p.name).desired_width(240.0).align(egui::Align2::LEFT_CENTER).min_size(egui::vec2(0.0, 28.0)).frame(egui::Frame::NONE)).on_hover_text("Project name");
-            }
-            for j in &self.jobs {
-                if j.label.starts_with("Choosing") {
-                    continue;
+                ui.add_space(8.0);
+                let (undo, redo) = (!d.undo.is_empty() || d.p != d.committed, !d.redo.is_empty());
+                for (on, i, tip, id) in [(undo, icons::UNDO_2, "Undo (Ctrl+Z)", "undo"), (redo, icons::REDO_2, "Redo (Ctrl+Shift+Z)", "redo")] {
+                    if ui.add_enabled_ui(on, |ui| icon_button(ui, i, tip)).inner.clicked() {
+                        act = id;
+                    }
                 }
-                ui.add_space(10.0);
+                ui.add_space(6.0);
+                ui.add(egui::TextEdit::singleline(&mut d.p.name).desired_width(200.0).align(egui::Align2::LEFT_CENTER).min_size(egui::vec2(0.0, 28.0)).frame(egui::Frame::NONE)).on_hover_text("Name of the project. Click to change it");
+                if d.unsaved() {
+                    if button(ui, icons::SAVE, "Save").on_hover_text("Not saved yet (Ctrl+S)").clicked() {
+                        act = "save";
+                    }
+                } else {
+                    ui.label(icon(icons::CHECK, 14.0).color(GOOD));
+                    ui.label(RichText::new("Saved").small().color(p.dim));
+                }
+            }
+            for j in self.jobs.iter().filter(|j| !j.label.starts_with("Choosing")) {
+                ui.add_space(8.0);
                 ui.spinner();
-                let p = j.progress.load(Relaxed);
-                ui.label(egui::RichText::new(if p > 0 { format!("{} {p}%", j.label) } else { j.label.clone() }).color(DIM));
+                let n = j.progress.load(Relaxed);
+                ui.label(RichText::new(if n > 0 { format!("{} {n}%", j.label) } else { j.label.clone() }).small().color(p.dim));
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.add_space(6.0);
-                if self.page == Page::Edit && self.doc.as_ref().is_some_and(|d| !d.p.clips.is_empty()) && primary(ui, "Export").on_hover_text("Ctrl+E").clicked() {
-                    self.open_export();
-                }
-                if self.page == Page::Edit && self.doc.is_some() && ui.button("Close project").on_hover_text("Your work is always saved").clicked() {
-                    self.close_project();
+                ui.add_space(4.0);
+                let editing = self.page == Page::Edit && self.doc.as_ref().is_some_and(|d| !d.p.clips.is_empty());
+                if editing {
+                    if primary_icon(ui, icons::DOWNLOAD, "Export").on_hover_text("Ctrl+E").clicked() {
+                        act = "export";
+                    }
+                    if button(ui, icons::WAND_SPARKLES, "Polish").on_hover_text("Theme, zooms, pauses and sound in one go").clicked() {
+                        act = "polish";
+                    }
                 }
                 self.queue_button(ui);
+                if icon_button(ui, icons::SETTINGS, "Settings and app colours (Ctrl+,)").clicked() {
+                    act = "settings";
+                }
+                if icon_button(ui, icons::SEARCH, "Search every action (Ctrl+K)").clicked() {
+                    self.finder = Some(Default::default());
+                }
+                if self.page == Page::Edit && self.doc.is_some() && icon_button(ui, icons::X, "Close the project").clicked() {
+                    act = "close";
+                }
                 if let crate::card::State::On(n) = crate::card::state() {
-                    ui.add_space(4.0);
-                    ui.label(egui::RichText::new("Graphics card on").small().color(DIM)).on_hover_text(format!("{n} draws the effects. Switch it off on the Record page, at the bottom of the options."));
+                    ui.label(icon(icons::ZAP, 14.0).color(GOOD)).on_hover_text(format!("The graphics card is on: {n} draws the effects"));
                 }
             });
+            if !act.is_empty() {
+                self.run(act);
+            }
         });
     }
 
@@ -958,10 +1096,17 @@ impl App {
         }
         let (s, bad) = (s.clone(), *bad);
         self.ctx.request_repaint_after(Duration::from_millis(500));
-        let r = egui::Area::new(egui::Id::unique("toast")).anchor(egui::Align2::CENTER_BOTTOM, [0.0, -24.0]).order(egui::Order::Foreground).show(&self.ctx.clone(), |ui| {
-            egui::Frame::new().fill(if bad { BAD } else { RAISED }).corner_radius(8).inner_margin(egui::Margin::symmetric(16, 10)).show(ui, |ui| {
+        // Over the picture, clear of the panel beside it.
+        let aside = if self.page == Page::Edit && self.doc.is_some() { -183.0 } else { 0.0 };
+        let r = egui::Area::new(egui::Id::unique("toast")).anchor(egui::Align2::CENTER_TOP, [aside, 58.0]).order(egui::Order::Foreground).show(&self.ctx.clone(), |ui| {
+            let p = pal();
+            let ink = if bad { egui::Color32::WHITE } else { p.text };
+            egui::Frame::new().fill(if bad { BAD } else { p.raised }).stroke(egui::Stroke::new(1.0, p.line)).shadow(egui::Shadow { offset: [0, 4], blur: 18, spread: 0, color: egui::Color32::from_black_alpha(90) }).corner_radius(10).inner_margin(egui::Margin::symmetric(14, 10)).show(ui, |ui| {
                 ui.set_max_width(620.0);
-                ui.label(egui::RichText::new(s).color(TEXT));
+                ui.horizontal(|ui| {
+                    ui.label(icon(if bad { icons::CIRCLE_ALERT } else { icons::CIRCLE_CHECK }, 16.0).color(if bad { ink } else { GOOD }));
+                    ui.add(egui::Label::new(egui::RichText::new(s).color(ink)).wrap());
+                });
             });
         });
         if r.response.interact(egui::Sense::click()).clicked() {
@@ -971,31 +1116,40 @@ impl App {
 }
 
 impl eframe::App for App {
+    fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
+        if self.bar.on { [0.0; 4] } else { pal().bg.to_normalized_gamma_f32() }
+    }
     fn logic(&mut self, _: &Context, _: &mut eframe::Frame) {
         self.tick();
     }
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
         self.inputs();
         if !matches!(self.rec, Rec::Idle) {
-            egui::CentralPanel::default().frame(egui::Frame::new().fill(PANEL).inner_margin(8.0)).show(ui, |ui| self.bar(ui));
+            egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.bar(ui));
             return;
         }
         self.shortcuts();
         let drop: Vec<PathBuf> = ui.ctx().input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
         if !drop.is_empty() {
             match &drop[..] {
-                [f] if f.extension().is_some_and(|e| e == "zipreel") => self.open_project(f),
-                [f] if f.join("recording.json").exists() => self.open_folder(f),
+                [f] if f.extension().is_some_and(|e| e == "zipreel") => self.leave(saving::Then::Open(f.clone())),
+                [f] if f.extension().is_some_and(|e| e == crate::styles::PARCEL) => self.take_theme(f),
+                [f] if f.join("recording.json").exists() => self.leave(saving::Then::Folder(f.clone())),
                 _ => self.import(drop),
             }
         }
-        egui::Panel::top("top").exact_size(44.0).frame(egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::symmetric(8, 0))).show(ui, |ui| self.top_bar(ui));
+        egui::Panel::top("top").exact_size(48.0).frame(egui::Frame::new().fill(pal().panel).inner_margin(egui::Margin::symmetric(8, 0))).show(ui, |ui| self.top_bar(ui));
         match self.page {
             Page::Record => self.record_page(ui),
             Page::Edit => self.edit_page(ui),
         }
         self.export_dialog();
         self.queue_dialog();
+        self.polish_dialog();
+        self.settings_dialog();
+        self.keys_dialog();
+        self.palette();
+        self.saving_dialog();
         self.toast();
     }
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
@@ -1003,8 +1157,9 @@ impl eframe::App for App {
         if let Rec::Active(a) = std::mem::replace(&mut self.rec, Rec::Idle) {
             let _ = a.rec.stop(a.mic.as_deref(), a.system.as_deref(), &a.cameras, None);
         }
-        if let Some(d) = self.doc.take().filter(|d| !d.p.clips.is_empty()) {
-            let _ = d.p.save(&d.file);
+        // Killed or shut down without an answer: the edits wait in their own file.
+        if let Some(d) = self.doc.take().filter(|d| d.unsaved()) {
+            let _ = d.keep();
         }
         self.set.save();
     }

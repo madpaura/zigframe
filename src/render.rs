@@ -408,7 +408,7 @@ impl Renderer {
                         let look = TextLook { bold: false, shadow: false, align: Align::Left, ..Default::default() };
                         Some(f.write(&[(p.look.address.trim(), ink)], &Style { look: &look, px, max_w: a.w as f32 * 0.95, backing: false }))
                     });
-                    out.sprite(s, (a.x + a.h * 0.4) as i64, (a.y + (a.h - s.h as f64) / 2.0) as i64, 1.0);
+                    out.sprite(s, (a.x + a.h * 0.4) as i64, (a.y + (a.h - s.h as f64) / 2.0).round() as i64, 1.0);
                 }
                 if let Some(back) = bare {
                     // Whatever is fixed to the picture leans with it.
@@ -635,7 +635,7 @@ impl Renderer {
         let k = &p.keys;
         let h = k.size * fw.min(fh) * 1.5;
         let px = (h * 0.44) as f32;
-        let (face, side, ink) = if k.light { ([246, 247, 249], [186, 190, 198], [36, 40, 48]) } else { ([48, 52, 62], [22, 24, 30], [244, 245, 248]) };
+        let (face, side, ink) = if k.light { ([246, 247, 249], [186, 190, 198], [36, 40, 48]) } else { ([56, 60, 72], [18, 20, 26], [244, 245, 248]) };
         let mut names: Vec<String> = keys.iter().map(|k| match *k {
             "Up" => "↑".into(),
             "Down" => "↓".into(),
@@ -669,7 +669,7 @@ impl Renderer {
             let ink = if count { [255; 3] } else { ink };
             cap(self, name, ink);
             let s = self.sprite(format!("k{px}{ink:?}{name}"), |_| None);
-            out.sprite(s, (x + (w - s.w as f64) / 2.0) as i64, (top + (h - s.h as f64) / 2.0) as i64, fade as f32);
+            out.sprite(s, (x + (w - s.w as f64) / 2.0).round() as i64, (top + h * 0.03 + (h - s.h as f64) / 2.0).round() as i64, fade as f32);
             x += w + gap;
         }
     }
@@ -744,7 +744,7 @@ impl Backdrop {
             }
             return c;
         }
-        let key = format!("{:?}{}{:?}{:?}{}|{w}x{h}", l.kind, l.backdrop, l.colors, l.picture, l.blur);
+        let key = format!("{:?}{}{:?}{:?}{}{:?}{}|{w}x{h}", l.kind, l.backdrop, l.colors, l.picture, l.blur, l.glow, l.angle);
         if self.base.as_ref().is_none_or(|b| b.0 != key) {
             let pic = l.picture.as_ref().filter(|_| l.kind == Back::Picture).and_then(|f| picture(f, l.blur, w, h, &mut self.photo));
             let (a, b) = match l.kind {
@@ -752,7 +752,8 @@ impl Backdrop {
                 Back::Preset => (BACKDROPS[l.backdrop.min(BACKDROPS.len() - 1)].1, BACKDROPS[l.backdrop.min(BACKDROPS.len() - 1)].2),
                 _ => ([24; 3], [24; 3]),
             };
-            self.base = Some((key.clone(), pic.unwrap_or_else(|| gradient(a, b, w, h)), None));
+            let turn = if l.kind == Back::Color { l.angle } else { 45.0 };
+            self.base = Some((key.clone(), pic.unwrap_or_else(|| if matches!(l.kind, Back::Glow | Back::Picture) { glow(l.glow, w, h) } else { gradient(a, b, turn, w, h) }), None));
             self.shaded = None;
         }
         let base = self.base.as_mut().unwrap();
@@ -781,11 +782,49 @@ impl Backdrop {
     }
 }
 
-fn gradient(a: [u8; 3], b: [u8; 3], w: usize, h: usize) -> Yuv {
+/// Four colours that flow into each other, a little bent so that it does not look like a table.
+fn glow(c: [[u8; 3]; 4], w: usize, h: usize) -> Yuv {
+    // Worked out on a coarse grid, and smooth in between.
+    const N: usize = 48;
+    let soft = |k: f32| k * k * (3.0 - 2.0 * k);
+    let grid: Vec<[f32; 3]> = (0..(N + 1) * (N + 1)).map(|i| {
+        let (x, y) = ((i % (N + 1)) as f32 / N as f32, (i / (N + 1)) as f32 / N as f32);
+        let u = soft((x + 0.16 * (y * 5.1 + 0.6).sin() + 0.05 * (y * 11.0 + x * 4.0).sin()).clamp(0.0, 1.0));
+        let v = soft((y + 0.16 * (x * 4.3 + 2.1).sin() + 0.05 * (x * 9.0 - y * 5.0).sin()).clamp(0.0, 1.0));
+        std::array::from_fn(|k| {
+            let q = |n: usize| (c[n][k] as f32).powf(1.6);
+            ((q(0) * (1.0 - u) + q(1) * u) * (1.0 - v) + (q(2) * (1.0 - u) + q(3) * u) * v).powf(1.0 / 1.6)
+        })
+    }).collect();
+    let mut px = vec![0u8; w * h * 4];
+    for y in 0..h {
+        let fy = y as f32 / h as f32 * N as f32;
+        let (j, ty) = (fy as usize, fy.fract());
+        for x in 0..w {
+            let fx = x as f32 / w as f32 * N as f32;
+            let (i, tx) = (fx as usize, fx.fract());
+            let at = |i: usize, j: usize| &grid[j * (N + 1) + i];
+            let (a, b, c, d) = (at(i, j), at(i + 1, j), at(i, j + 1), at(i + 1, j + 1));
+            // A little ordered noise hides banding.
+            let n = ((x * 7 + y * 13 + (x ^ y) * 5) % 16) as f32 / 16.0;
+            for k in 0..3 {
+                let v = (a[k] * (1.0 - tx) + b[k] * tx) * (1.0 - ty) + (c[k] * (1.0 - tx) + d[k] * tx) * ty;
+                px[(y * w + x) * 4 + k] = (v + n).min(255.0) as u8;
+            }
+        }
+    }
+    let mut f = Yuv::default();
+    f.load_bgra(&px, w * 4, w, h, true);
+    f
+}
+/// From one colour to the other along a direction: 0 goes right, 90 goes down.
+fn gradient(a: [u8; 3], b: [u8; 3], angle: f64, w: usize, h: usize) -> Yuv {
+    let (dy, dx) = (angle.to_radians() as f32).sin_cos();
+    let span = dx.abs() + dy.abs();
     let mut px = vec![0u8; w * h * 4];
     for y in 0..h {
         for x in 0..w {
-            let t = (x as f32 / w as f32 + y as f32 / h as f32) / 2.0;
+            let t = (((x as f32 / w as f32 - 0.5) * dx + (y as f32 / h as f32 - 0.5) * dy) / span + 0.5).clamp(0.0, 1.0);
             for k in 0..3 {
                 // A little ordered noise hides banding.
                 let n = ((x * 7 + y * 13 + (x ^ y) * 5) % 16) as f32 / 16.0;

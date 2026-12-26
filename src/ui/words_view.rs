@@ -15,11 +15,14 @@ pub struct Words {
     busy: Option<Arc<AtomicBool>>,
 }
 
-const MARK: Color32 = Color32::from_rgb(120, 62, 52);
+/// Behind words that only fill a pause.
+fn mark() -> Color32 {
+    BAD.gamma_multiply(0.35)
+}
 
 impl App {
     /// Recognise the speech of every recording and video that is on the timeline.
-    fn listen(&mut self) {
+    pub(super) fn listen(&mut self) {
         let (lang, translate) = (self.set.speech_lang.clone(), self.set.speech_english);
         let model = self.set.speech_model.clone();
         let Some(d) = &mut self.doc else { return };
@@ -69,7 +72,7 @@ impl App {
                                 }
                             });
                         }
-                        let _ = d.p.save(&d.file);
+                        let _ = d.keep();
                         if count == 0 {
                             app.fail("No speech was found");
                         }
@@ -99,7 +102,7 @@ impl App {
     }
 
     pub(super) fn words_panel(&mut self, ui: &mut Ui) {
-        ui.label(RichText::new("Captions").size(17.0).strong());
+        title(ui, icons::CAPTIONS, "Captions");
         let Some(d) = &mut self.doc else { return };
         let have = d.p.media.iter().any(|m| m.words.as_ref().is_some_and(|w| !w.words.is_empty()));
         let mut act = "";
@@ -112,72 +115,57 @@ impl App {
                 }
             });
         } else if !have {
-            ui.label(RichText::new("Zipreel writes down what you say, on this computer. Nothing is sent anywhere.").color(DIM));
+            ui.label(RichText::new("Zipreel writes down what you say, on this computer. Nothing is sent anywhere.").color(pal().dim));
             self.speech_options(ui);
-            if primary(ui, "Write down my words").clicked() {
+            if primary_icon(ui, icons::CAPTIONS, "Write down my words").clicked() {
                 act = "listen";
             }
         }
         if have {
             let d = self.doc.as_mut().unwrap();
+            let brand = d.p.brand.clone();
             let c = &mut d.p.captions;
-            ui.horizontal(|ui| {
-                switch(ui, &mut c.show);
-                ui.label("Show captions in the video");
-            });
+            toggle(ui, &mut c.show, "Show captions in the video");
             ui.spacing_mut().indent = 0.0;
             if c.show {
                 choice(ui, &mut c.karaoke, &[(Karaoke::Off, "Plain"), (Karaoke::Light, "Light"), (Karaoke::Grow, "Appear"), (Karaoke::Single, "Single")]);
-                ui.collapsing("Caption style", |ui| {
-                    let pct = |ui: &mut Ui, l: &str, v: &mut f64, r: std::ops::RangeInclusive<f64>| {
-                        let mut k = *v * 100.0;
-                        ui.horizontal(|ui| {
-                            super::edit_view::side_label(ui, l);
-                            if ui.add(egui::Slider::new(&mut k, r).max_decimals(1).suffix("%").trailing_fill(true)).changed() {
-                                *v = k / 100.0;
-                            }
-                        });
-                    };
-                    pct(ui, "Size", &mut c.size, 2.0..=20.0);
-                    pct(ui, "Height", &mut c.y, 5.0..=97.0);
+                super::item_view::fold(ui, "Caption style", false, |ui| {
+                    slide(ui, "Size", &mut c.size, 0.02..=0.2, Unit::Percent);
+                    slide(ui, "Height", &mut c.y, 0.05..=0.97, Unit::Percent);
                     if c.karaoke != Karaoke::Single {
                         ui.horizontal(|ui| {
-                            super::edit_view::side_label(ui, "Letters");
-                            ui.add(egui::Slider::new(&mut c.most, 10..=80).trailing_fill(true)).on_hover_text("The most letters shown at once");
+                            side_label(ui, "Letters");
+                            ui.add(egui::DragValue::new(&mut c.most).range(10..=80)).on_hover_text("The most letters shown at once");
                         });
                     }
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("Colour").color(DIM));
-                        ui.color_edit_button_srgb(&mut c.color);
-                        if c.karaoke != Karaoke::Off {
-                            ui.label(RichText::new("Spoken").color(DIM));
-                            ui.color_edit_button_srgb(&mut c.accent);
-                        }
-                    });
-                    super::edit_view::text_look(ui, &mut c.look, &mut c.backing, &self.fonts, false);
+                    swatches(ui, "Colour", &mut c.color, &[brand.text]);
+                    if c.karaoke != Karaoke::Off {
+                        swatches(ui, "Spoken", &mut c.accent, &[brand.accent]);
+                    }
+                    super::item_view::text_look(ui, &mut c.look, &mut c.backing, &self.fonts, false, &brand);
                 });
             }
             let d = self.doc.as_ref().unwrap();
             let said = captions::said(&d.p);
             let fillers = said.iter().filter(|s| speech::filler(&s.word.text)).count();
             ui.horizontal_wrapped(|ui| {
-                if ui.button("Save subtitle file").on_hover_text("An SRT file that YouTube accepts").clicked() {
+                if button(ui, icons::DOWNLOAD, "Subtitle file").on_hover_text("An SRT file that YouTube accepts").clicked() {
                     act = "srt";
                 }
-                if fillers > 0 && ui.button(format!("Remove {fillers} filler word{}", if fillers == 1 { "" } else { "s" })).on_hover_text("Cuts um, uh and the like out of the video").clicked() {
+                if fillers > 0 && button(ui, icons::ERASER, &format!("Remove {fillers} filler word{}", if fillers == 1 { "" } else { "s" })).on_hover_text("Cuts um, uh and the like out of the video").clicked() {
                     act = "fillers";
                 }
             });
             if d.words.busy.is_none() {
-                ui.collapsing("Listen again", |ui| {
+                super::item_view::fold(ui, "Listen again", false, |ui| {
                     self.speech_options(ui);
-                    if ui.button("Start over").on_hover_text("Replaces the words, and your corrections").clicked() {
+                    if button(ui, icons::ROTATE_CCW, "Start over").on_hover_text("Replaces the words, and your corrections").clicked() {
                         act = "listen";
                     }
                 });
             }
-            heading(ui, "WHAT YOU SAID");
-            ui.label(RichText::new("Select words and press Delete to cut them out of the video. Double-click a word to correct it.").small().color(DIM));
+            heading(ui, "What you said");
+            note(ui, "Select words and press Delete to cut them out of the video. Double-click a word to correct it.");
             self.transcript(ui);
         }
         match act {
@@ -199,7 +187,7 @@ impl App {
     fn speech_options(&mut self, ui: &mut Ui) {
         let mut pick = false;
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Language").color(DIM));
+            ui.label(RichText::new("Language").color(pal().dim));
             let now = speech::LANGUAGES.iter().find(|l| l.0 == self.set.speech_lang).map_or("Find out", |l| l.1);
             egui::ComboBox::from_id_salt("speech-lang").selected_text(now).height(320.0).show_ui(ui, |ui| {
                 for (code, name) in speech::LANGUAGES {
@@ -208,12 +196,12 @@ impl App {
             });
         });
         if self.set.speech_lang != "en" {
-            ui.checkbox(&mut self.set.speech_english, "Translate into English");
+            toggle(ui, &mut self.set.speech_english, "Translate into English");
         }
         ui.horizontal(|ui| match &self.set.speech_model {
             None => pick = ui.small_button("Use a larger speech model…").on_hover_text("Any whisper.cpp model file (ggml-*.bin). Larger ones make fewer mistakes and take longer.").clicked(),
             Some(f) => {
-                ui.add(egui::Label::new(RichText::new(f.file_name().unwrap_or_default().to_string_lossy()).small().color(DIM)).truncate());
+                ui.add(egui::Label::new(RichText::new(f.file_name().unwrap_or_default().to_string_lossy()).small().color(pal().dim)).truncate());
                 if ui.small_button("Built-in").clicked() {
                     self.set.speech_model = None;
                 }
@@ -256,7 +244,7 @@ impl App {
             text += &s.word.text;
             n += k;
         }
-        let job = egui::text::LayoutJob::simple(text, egui::FontId::proportional(14.0), TEXT, ui.available_width());
+        let job = egui::text::LayoutJob::simple(text, egui::FontId::proportional(14.0), pal().text, ui.available_width());
         let mut job = job;
         job.sections.iter_mut().for_each(|s| s.format.line_height = Some(22.0));
         let galley = ui.painter().layout_job(job);
@@ -274,20 +262,20 @@ impl App {
         };
         for (i, s) in said.iter().enumerate() {
             if speech::filler(&s.word.text) {
-                shade(i, MARK);
+                shade(i, mark());
             }
         }
         if let Some((a, b)) = d.words.sel {
             for i in a..=b {
-                shade(i, ACCENT.gamma_multiply(0.75));
+                shade(i, pal().accent.gamma_multiply(0.75));
             }
         }
         let now = d.player.time();
         let k = said.partition_point(|s| s.a <= now);
         if k > 0 && now < said[k - 1].b + 0.4 {
-            shade(k - 1, Color32::from_rgb(62, 72, 104));
+            shade(k - 1, pal().hover);
         }
-        p.galley(r.min, galley.clone(), TEXT);
+        p.galley(r.min, galley.clone(), pal().text);
 
         let mut seek = None;
         if resp.drag_started() {

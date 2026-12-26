@@ -195,3 +195,8 @@ pub fn camera_input(id: &str) -> (&'static str, String, Vec<&'static str>) {
     // rtbufsize keeps a slow moment from dropping webcam frames.
     ("dshow", format!("video={id}"), vec!["video_size=1280x720:framerate=30:rtbufsize=128M", "video_size=640x480:framerate=30:rtbufsize=64M", "rtbufsize=64M"])
 }
+
+/// Whether the recording leaves our own bar out. Windows does that for every window that asks for it.
+pub fn bar_hidden() -> bool {
+    true
+}

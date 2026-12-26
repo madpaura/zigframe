@@ -307,13 +307,20 @@ fn attach(i: &Input, path: &Path, clock: &Arc<Clock>, err: &Arc<Mutex<Option<Str
 }
 
 /// Writes "milliseconds x y shape button" whenever the pointer changes.
-fn follow_mouse(mut read: capture::PointerReader, path: &Path, clock: Arc<Clock>, stop: Arc<AtomicBool>) -> Res<JoinHandle<()>> {
+fn follow_mouse(mut read: capture::PointerReader, area: Area, path: &Path, clock: Arc<Clock>, stop: Arc<AtomicBool>) -> Res<JoinHandle<()>> {
     let mut f = BufWriter::new(File::create(path).map_err(|e| format!("cannot write the recording: {e}"))?);
     Ok(std::thread::spawn(move || {
         let (mut last, mut synced) = (None, Instant::now());
         while !stop.load(Relaxed) {
             if !clock.paused() {
-                let p = read();
+                // Pressing pause or stop on our own bar is not part of the video.
+                let p = read().map(|q| {
+                    let (x, y) = (area.x + (q.x * area.w as f64) as i32, area.y + (q.y * area.h as f64) as i32);
+                    match capture::bar() {
+                        Some(b) if capture::bar_hidden() && x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h => capture::Pointer { shape: capture::Shape::Hidden, down: false, ..q },
+                        _ => q,
+                    }
+                });
                 if let Some(q) = p.filter(|_| p != last) {
                     let shape = match q.shape {
                         capture::Shape::Arrow => 'a',
@@ -440,7 +447,7 @@ impl Recording {
         let mic = mic.map(|i| attach(i, &s.dir.join("mic.wav"), &clock, &error)).transpose()?;
         let system = system.map(|i| attach(i, &s.dir.join("system.wav"), &clock, &error)).transpose()?;
         let (stop, stats): (Arc<AtomicBool>, Arc<Stats>) = Default::default();
-        let mouse = src.pointer().map(|p| follow_mouse(p, &s.dir.join("mouse.txt"), clock.clone(), stop.clone())).transpose()?;
+        let mouse = src.pointer().map(|p| follow_mouse(p, s.area, &s.dir.join("mouse.txt"), clock.clone(), stop.clone())).transpose()?;
         let keys = capture::keys().filter(|_| s.keys).map(|k| follow_keys(k, &s.dir.join("keys.txt"), clock.clone(), stop.clone())).transpose()?;
         // Written up front so a crash still leaves a recoverable recording.
         let m = Manifest { duration: 0.0, width: size.0 as u32, height: size.1 as u32, fps: s.fps, camera: cam, more_cameras, mic: mic.is_some(), system: system.is_some(), mouse: mouse.is_some(), show_mouse: s.cursor, keys: keys.is_some(), good_until: None };

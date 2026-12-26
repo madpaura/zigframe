@@ -25,13 +25,14 @@ pub struct Input {
     stop: Arc<AtomicBool>,
     failed: Arc<Mutex<Option<String>>>,
     live: Arc<AtomicBool>,
+    muted: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 impl Input {
     /// `id` empty = default device. `system` = what the computer is playing.
     pub fn open(id: &str, system: bool) -> Input {
-        let mut i = Input { level: Default::default(), sink: Default::default(), stop: Default::default(), failed: Default::default(), live: Default::default(), thread: None };
-        let live = i.live.clone();
+        let mut i = Input { level: Default::default(), sink: Default::default(), stop: Default::default(), failed: Default::default(), live: Default::default(), muted: Default::default(), thread: None };
+        let (live, muted, mut quiet) = (i.live.clone(), i.muted.clone(), vec![]);
         let (level, sink, stop, failed, id) = (i.level.clone(), i.sink.clone(), i.stop.clone(), i.failed.clone(), id.to_string());
         let feed = move |s: &[f32]| {
             live.store(true, Relaxed);
@@ -39,7 +40,12 @@ impl Input {
             let old = f32::from_bits(level.load(Relaxed));
             level.store(peak.max(old * 0.85).to_bits(), Relaxed);
             if let Some(f) = sink.lock().unwrap().as_mut() {
-                f(s);
+                if muted.load(Relaxed) {
+                    quiet.resize(s.len(), 0.0);
+                    f(&quiet);
+                } else {
+                    f(s);
+                }
             }
         };
         let t = std::thread::spawn(move || {
@@ -52,6 +58,13 @@ impl Input {
     }
     pub fn level(&self) -> f32 {
         f32::from_bits(self.level.load(Relaxed))
+    }
+    /// Whoever listens gets silence instead.
+    pub fn mute(&self, on: bool) {
+        self.muted.store(on, Relaxed);
+    }
+    pub fn muted(&self) -> bool {
+        self.muted.load(Relaxed)
     }
     /// Waits until sound is flowing, so a recording never starts with a gap.
     pub fn wait_live(&self, max: std::time::Duration) {

@@ -61,7 +61,7 @@ impl eframe::App for View {
         if let Some(r) = ctx.input(|i| i.viewport().inner_rect) {
             self.n.window = [r.width(), r.height()];
         }
-        egui::Panel::bottom("tools").frame(egui::Frame::new().fill(theme::PANEL).inner_margin(8.0)).show(ui, |ui| {
+        egui::Panel::bottom("tools").frame(egui::Frame::new().fill(theme::pal().panel).inner_margin(8.0)).show(ui, |ui| {
             ui.horizontal(|ui| {
                 if theme::play_button(ui, self.roll).on_hover_text("Scroll by itself").clicked() {
                     self.roll = !self.roll;
@@ -75,7 +75,7 @@ impl eframe::App for View {
                 }
             });
         });
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::BG).inner_margin(12.0)).show(ui, |ui| {
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::pal().bg).inner_margin(12.0)).show(ui, |ui| {
             if self.roll {
                 self.at += self.n.speed * ctx.input(|i| i.stable_dt).min(0.1);
                 ctx.request_repaint();

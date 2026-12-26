@@ -107,7 +107,7 @@ impl App {
             Some(t) => format!("Exporting {}%{}", t.prog.done.load(Relaxed) * 100 / t.prog.total.load(Relaxed).max(1), if left > 1 { format!(", {} waiting", left - 1) } else { String::new() }),
             None => "Exports".into(),
         };
-        if ui.button(label).clicked() {
+        if button(ui, icons::DOWNLOAD, &label).clicked() {
             self.show_queue = true;
         }
     }
@@ -119,7 +119,7 @@ impl App {
         let (mut close, mut say, mut gone) = (false, None, None);
         let m = egui::Modal::new(egui::Id::unique("queue")).frame(egui::Frame::popup(&ctx.global_style()).inner_margin(20.0)).show(&ctx, |ui: &mut Ui| {
             ui.set_width(430.0);
-            ui.label(RichText::new("Exports").size(19.0).strong());
+            title(ui, icons::DOWNLOAD, "Exports");
             ui.add_space(4.0);
             egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
                 for (i, t) in self.queue.iter().enumerate() {
@@ -130,18 +130,18 @@ impl App {
                     ui.add(egui::Label::new(RichText::new(name).size(15.0)).truncate()).on_hover_text(t.set.path.display().to_string());
                     match &t.state {
                         State::Waiting => drop(ui.horizontal(|ui| {
-                            ui.label(RichText::new("Waiting").color(DIM));
+                            ui.label(RichText::new("Waiting").color(pal().dim));
                             if ui.small_button("Remove").clicked() {
                                 gone = Some(i);
                             }
                         })),
                         State::Running(_, at) => {
                             let (n, all) = (t.prog.done.load(Relaxed) as f32, t.prog.total.load(Relaxed).max(1) as f32);
-                            ui.add(egui::ProgressBar::new(n / all).show_percentage().fill(ACCENT));
+                            ui.add(egui::ProgressBar::new(n / all).show_percentage().fill(pal().accent).corner_radius(5));
                             let s = at.elapsed().as_secs_f32();
                             let line = if n < 5.0 { "Preparing sound…".to_string() } else { format!("{} left, {:.1}× real time", clock((s / n * (all - n)).ceil() as f64), n / t.set.fps as f32 / s) };
                             ui.horizontal(|ui| {
-                                ui.label(RichText::new(line).color(DIM));
+                                ui.label(RichText::new(line).color(pal().dim));
                                 if ui.small_button("Cancel").clicked() {
                                     t.prog.cancel.store(true, Relaxed);
                                 }
@@ -153,21 +153,21 @@ impl App {
                                     let mb = std::fs::metadata(&t.set.path).map(|m| m.len() as f64 / 1e6).unwrap_or(0.0);
                                     ui.label(RichText::new(format!("Done in {}, {} MB", if *s < 60.0 { format!("{s:.0} seconds") } else { clock(*s) }, if mb < 10.0 { format!("{mb:.1}") } else { format!("{mb:.0}") })).color(GOOD));
                                 }
-                                Err(e) => drop(ui.add(egui::Label::new(RichText::new(e).color(ACCENT)).wrap())),
+                                Err(e) => drop(ui.add(egui::Label::new(RichText::new(e).color(BAD)).wrap())),
                             }
                             ui.horizontal(|ui| {
-                                if r.is_ok() && ui.button("Show file").clicked() {
+                                if r.is_ok() && button(ui, icons::FOLDER_OPEN, "Show file").clicked() {
                                     show_in_folder(&t.set.path);
                                 }
-                                if r.is_ok() && t.set.part.is_none() && !t.p.markers.is_empty() && ui.button("Copy chapters").on_hover_text("Paste into your YouTube description").clicked() {
+                                if r.is_ok() && t.set.part.is_none() && !t.p.markers.is_empty() && button(ui, icons::COPY, "Copy chapters").on_hover_text("Paste into your YouTube description").clicked() {
                                     ctx.copy_text(t.p.chapters());
                                     say = Some("Chapters copied");
                                 }
-                                if r.is_ok() && ui.button("YouTube").on_hover_text("Opens YouTube's upload page and the folder, so that you can drag the video in").clicked() {
+                                if r.is_ok() && button(ui, icons::UPLOAD, "YouTube").on_hover_text("Opens YouTube's upload page and the folder, so that you can drag the video in").clicked() {
                                     show_in_folder(&t.set.path);
                                     ctx.open_url(egui::OpenUrl::new_tab("https://www.youtube.com/upload"));
                                 }
-                                if ui.button("Clear").clicked() {
+                                if icon_button(ui, icons::X, "Take off the list").clicked() {
                                     gone = Some(i);
                                 }
                             });
@@ -175,7 +175,7 @@ impl App {
                     }
                 }
                 if self.queue.is_empty() {
-                    ui.label(RichText::new("Nothing to export").color(DIM));
+                    ui.label(RichText::new("Nothing to export").color(pal().dim));
                 }
             });
             ui.add_space(8.0);
@@ -223,38 +223,38 @@ impl App {
         let ctx = self.ctx.clone();
         let m = egui::Modal::new(egui::Id::unique("export")).frame(egui::Frame::popup(&ctx.global_style()).inner_margin(20.0)).show(&ctx, |ui: &mut Ui| {
             ui.set_width(430.0);
-            ui.label(RichText::new("Export").size(19.0).strong());
+            title(ui, icons::DOWNLOAD, "Export");
             ui.add_space(4.0);
             if let Some([a, b]) = p.part {
-                choice(ui, &mut x.part, &[(false, "Whole video"), (true, "Marked part")]);
+                choice(ui, &mut x.part, &[(false, "Whole video"), (true, "Only the selected part")]);
                 if x.part {
-                    ui.label(RichText::new(format!("From {} to {}", clock(a), clock(b))).small().color(DIM));
+                    note(ui, format!("From {} to {}", clock(a), clock(b)));
                 }
             }
             let part = p.part.filter(|_| x.part);
-            heading(ui, "SIZE");
+            heading(ui, "Size");
             choice(ui, &mut self.set.export_height, &[(480, "480p"), (720, "720p"), (1080, "1080p"), (1440, "1440p"), (2160, "4K")]);
             let (w, h) = p.aspect.size(self.set.export_height);
             let src = p.clips.iter().filter_map(|c| p.media(c.media)).map(|m| m.size.0.min(m.size.1)).max().unwrap_or(0) as usize;
-            let mut note = format!("{w} × {h}, {}", clock(part.map_or(p.main_len(), |[a, b]| b - a)));
+            let mut about = format!("{w} × {h}, {}", clock(part.map_or(p.main_len(), |[a, b]| b - a)));
             if src > 0 && self.set.export_height > src + 40 {
-                note += ". Larger than your recording, but YouTube gives bigger uploads better quality.";
+                about += ". Larger than your recording, but YouTube gives bigger uploads better quality.";
             }
-            ui.label(RichText::new(note).small().color(DIM));
-            heading(ui, "FRAMES PER SECOND");
+            note(ui, about);
+            heading(ui, "Frames per second");
             choice(ui, &mut x.fps, &[(24, "24"), (30, "30"), (60, "60")]);
-            heading(ui, "FORMAT");
+            heading(ui, "Format");
             choice(ui, &mut self.set.export_format, &[(Format::H264, "H.264"), (Format::Hevc, "HEVC"), (Format::Av1, "AV1")]);
             ui.label(RichText::new(match self.set.export_format {
                 Format::H264 => "Plays everywhere. Best choice for YouTube.",
                 Format::Hevc => "Smaller files when the camera fills the picture. Not every player can show it.",
                 Format::Av1 => "Smallest files. YouTube takes it, but older players do not.",
-            }).small().color(DIM));
-            heading(ui, "QUALITY");
+            }).small().color(pal().dim));
+            heading(ui, "Quality");
             choice(ui, &mut x.limit, &[(false, "By quality"), (true, "By file size")]);
             if x.limit {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("At most").color(DIM));
+                    ui.label(RichText::new("At most").color(pal().dim));
                     ui.add(egui::DragValue::new(&mut x.max_mb).speed(1.0).range(1.0..=100_000.0).max_decimals(0).suffix(" MB"));
                     for m in [25.0, 100.0, 500.0] {
                         if ui.small_button(format!("{m:.0}")).clicked() {
@@ -264,18 +264,18 @@ impl App {
                 });
             } else {
                 ui.horizontal(|ui| {
-                    ui.spacing_mut().slider_width = 270.0;
-                    ui.add(egui::Slider::new(&mut self.set.export_level, 0..=100).trailing_fill(true).suffix("%"));
+                    let mut q = self.set.export_level as f64 / 100.0;
                     let l = self.set.export_level;
-                    ui.label(RichText::new(if l < 35 { "Small" } else if l < 65 { "Good" } else if l < 90 { "High" } else { "Best" }).color(DIM));
+                    slide(ui, if l < 35 { "Small file" } else if l < 65 { "Good" } else if l < 90 { "High" } else { "Best" }, &mut q, 0.0..=1.0, Unit::Percent);
+                    self.set.export_level = (q * 100.0).round() as u8;
                 });
             }
-            heading(ui, "EFFORT");
+            heading(ui, "Effort");
             choice(ui, &mut self.set.export_effort, &[(0, "Fast"), (1, "Normal"), (2, "Careful")]);
             let gpu = self.gpu.lock().unwrap().as_ref().and_then(|v| Codec::best(v, self.set.export_format));
             if let Some(g) = &gpu {
                 let mut on = !x.cpu;
-                ui.checkbox(&mut on, format!("Use the {} (faster)", g.label));
+                toggle(ui, &mut on, &format!("Use the {} (faster)", g.label));
                 x.cpu = !on;
             }
             let codec = gpu.filter(|_| !x.cpu).unwrap_or(Codec::cpu_for(self.set.export_format));
@@ -307,9 +307,9 @@ impl App {
                     Some(Ok(m)) => format!("About {m:.0} MB"),
                     Some(Err(_)) => String::new(),
                 };
-                ui.label(RichText::new(line).small().color(DIM));
+                note(ui, line);
             }
-            heading(ui, "SAVE AS");
+            heading(ui, "Save as");
             ui.horizontal(|ui| {
                 let mut s = x.path.to_string_lossy().into_owned();
                 if ui.add(egui::TextEdit::singleline(&mut s).desired_width(320.0)).changed() {
@@ -329,24 +329,24 @@ impl App {
             });
             let real = export::mp4(&x.path);
             if real != x.path && !x.path.as_os_str().is_empty() {
-                ui.label(RichText::new(format!("Will be saved as {}", real.file_name().unwrap_or_default().to_string_lossy())).small().color(DIM));
+                note(ui, format!("Will be saved as {}", real.file_name().unwrap_or_default().to_string_lossy()));
             }
             if talk {
-                ui.checkbox(&mut self.set.export_srt, "Save the captions as a file too (SRT)").on_hover_text("Upload it to YouTube next to the video, so that viewers can turn captions on and off");
+                toggle(ui, &mut self.set.export_srt, "Save the captions as a file too (SRT)").on_hover_text("Upload it to YouTube next to the video, so that viewers can turn captions on and off");
             }
             if real.exists() || self.queue.iter().any(|t| t.busy() && t.set.path == real) {
-                ui.label(RichText::new("This file exists and will be replaced.").small().color(ACCENT));
+                ui.label(RichText::new("This file exists and will be replaced.").small().color(BAD));
             }
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                let now = primary(ui, "Export video").clicked();
-                let later = ui.button("Add to queue").on_hover_text("Exports in the background while you go on editing").clicked();
+                let now = primary_icon(ui, icons::DOWNLOAD, "Export video").clicked();
+                let later = button(ui, icons::PLUS, "Queue").on_hover_text("Exports in the background while you go on editing").clicked();
                 if now || later {
                     self.queue.push(Task { p: Arc::new(p.clone()), set: Job_ { path: real, ..job }, prog: Default::default(), state: State::Waiting });
                     self.show_queue = now;
                     close = true;
                 }
-                if ui.button("Save thumbnail").on_hover_text("The frame at the playhead, as a picture").clicked() {
+                if button(ui, icons::IMAGE, "Thumbnail").on_hover_text("The frame at the playhead, as a picture").clicked() {
                     let f = x.path.with_extension("png");
                     say = Some(match export::still(&p, t, p.aspect.size(1080), &f) {
                         Ok(()) => "Thumbnail saved next to the video",

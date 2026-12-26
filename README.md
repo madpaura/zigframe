@@ -16,6 +16,11 @@ The files are not code-signed, so SmartScreen shows a warning the first time: ch
 
 ## Record
 
+When a recording starts, Zipreel shrinks to a small bar at the top of the screen: microphone, pause, stop, draw, chapter,
+notes, start again and delete. Drag it anywhere, or fold it up. It is left out of the video on Windows and on Linux desktops
+with X11 and window effects. Elsewhere it steps aside while it would be in the picture, unless you choose *Always show the control bar*.
+Stopping opens the recording in the editor.
+
 - Whole screen, one window, or an area you drag
 - Microphone and computer sound, kept as separate tracks
 - One or more cameras, kept as separate videos so you can move, hide or switch them later
@@ -30,10 +35,14 @@ On Wayland, clicks are private to each app, so *Zoom on clicks* needs X11 or Win
 on GNOME and KDE. The desktop shows its own dialog to pick the screen. Wayland does not let apps claim global
 shortcuts, so bind `zipreel toggle`, `zipreel pause` and `zipreel draw` to keys in your desktop settings.
 
-If the app or the computer goes down while recording, the take is under *Recent* the next time you open Zipreel.
+If the app or the computer goes down while recording, the take is under *Your videos* the next time you open Zipreel.
 
 ## Edit
 
+- **Select a part of the timeline** by dragging over a clip. The tools above it then work on that part: cut it out, keep only it,
+  slow it down or speed it up, zoom, blur, add text, highlight, mute, export. Right-click has the same list
+- **Polish** puts on your theme, zooms in on your clicks, cuts the pauses and evens out your voice in one step. One undo takes it back
+- `Ctrl+K` finds any action by name, and `F1` lists all keys
 - Split, trim, reorder, copy and paste, freeze a frame, crop, adjust colours
 - Speed from slow motion to fast forward, also changing along the way (voices keep their pitch)
 - Transitions: dissolve, glide, slide, wipe, zoom, flash, with optional sounds
@@ -46,27 +55,40 @@ If the app or the computer goes down while recording, the take is under *Recent*
 - Camera as a circle, rounded or square, side by side, or full screen: any size and place, five
   formats, outline, shadow, mirror, zoom
 - **Remove what is behind you**, or blur it, without a green screen. Green screens work too
-- Backgrounds: ready-made, your own colours, a picture, or the blurred screen, with border, corners and shadow.
-  Moving backgrounds; a window, browser, laptop or phone frame around the screen
+- Backgrounds: glow, gradient, one colour, your own pictures, moving, or the blurred screen, with space, corners and shadow
+  to your taste; a window, browser, laptop or phone frame around the screen
 - Record your voice over the finished video
 - Sound: background noise and echo removal, bass, middle and treble, even loudness, click and transition sounds,
   music that gets quieter while you talk
-- **Styles:** save a look and put it on every new recording by itself
+- **Themes:** twelve ready-made ones, and any look you make can be saved as your own. A theme holds the background, frame, camera,
+  pointer, captions, text colours and sound, and optionally your intro texts and pictures. Rename, copy, delete, or
+  save one as a file to share, and choose the one every new recording starts with
 - Chapters, copied in the form YouTube reads
 
 | Key | Does |
 |---|---|
 | Space or K | Play, pause |
-| J, L | Back, forward |
-| ← → | One frame |
+| J, L | Five seconds back, forward |
+| ← →, with Shift | One frame, one second |
 | S | Split at the playhead |
 | Q, W | Trim before, after the playhead |
+| I, O | Start and end of the selected part |
+| T, Z, B | Add text, zoom, blur |
 | M | Chapter here |
-| I, O | Start and end of the part to export |
-| Ctrl+C, Ctrl+V | Copy, paste |
+| Ctrl+C, Ctrl+V, Ctrl+D | Copy, paste, duplicate |
 | Delete | Remove and close the gap |
 | Ctrl+Z, Ctrl+Shift+Z | Undo, redo |
-| Ctrl+E | Export |
+| Ctrl+S, Ctrl+E | Save, export |
+| Ctrl+K, F1 | Find an action, show all keys |
+
+### Saving
+
+Zipreel asks before it closes a project you have not saved. Your edits are also written down as you go, so nothing is lost if the
+computer stops: the project is marked *Not saved* under *Your videos* and opens where you left it.
+
+### Colours of the app
+
+*Settings* has eight colour sets, dark and light, and you can mix your own.
 
 ## Export
 

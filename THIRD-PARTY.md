@@ -20,6 +20,7 @@ The programs below are built into it. The source of each is at the link given.
 | libva headers (Linux) | MIT | https://github.com/intel/libva |
 | libxkbcommon, libxcb, libXcursor, libXi, libXrandr, libXrender, libXfixes (Linux) | MIT / X11 | https://www.x.org |
 | Anton, Bebas Neue, Caveat, JetBrains Mono, Playfair Display, Poppins typefaces | OFL-1.1 (assets/fonts/OFL.txt) | https://github.com/google/fonts |
+| Lucide icons (a part of the icon font) | ISC (assets/icons-LICENSE.txt) | https://github.com/lucide-icons/lucide |
 | Inter typeface | OFL-1.1 (assets/Inter-OFL.txt) | https://github.com/rsms/inter |
 
 ## Rust crates
@@ -37,6 +38,7 @@ The programs below are built into it. The source of each is at the link given.
 - ashpd 0.14.3: MIT
 - async-trait 0.1.92: MIT OR Apache-2.0
 - autocfg 1.5.2: Apache-2.0 OR MIT
+- base64 0.22.1: MIT OR Apache-2.0
 - bit-set 0.10.0: Apache-2.0 OR MIT
 - bit-vec 0.9.1: Apache-2.0 OR MIT
 - bitflags 1.3.2: MIT/Apache-2.0

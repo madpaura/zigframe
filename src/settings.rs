@@ -50,6 +50,18 @@ pub struct Settings {
     pub speech_english: bool,
     pub speech_model: Option<PathBuf>,
     pub recent: Vec<PathBuf>,
+    /// How the app looks.
+    pub skin: crate::ui::theme::Skin,
+    /// Colours that were used before, for the next video.
+    pub swatches: Vec<[u8; 3]>,
+    /// Own backgrounds that were taken off the list.
+    pub hidden: Vec<PathBuf>,
+    /// Keep the small bar in sight while recording.
+    pub bar: bool,
+    /// Also where the system cannot leave it out of the video.
+    pub bar_seen: bool,
+    /// A new recording joins the open project instead of starting its own.
+    pub join: bool,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -85,6 +97,12 @@ impl Default for Settings {
             speech_english: false,
             speech_model: None,
             recent: vec![],
+            skin: Default::default(),
+            swatches: vec![],
+            hidden: vec![],
+            bar: true,
+            bar_seen: false,
+            join: false,
         }
     }
 }

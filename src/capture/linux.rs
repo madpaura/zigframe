@@ -2,7 +2,7 @@ use super::{Area, Cursor, Monitor, Pacer, Pointer, PointerReader, Res, Screen, S
 use std::sync::{Arc, Mutex};
 use std::os::fd::{AsRawFd, IntoRawFd, OwnedFd};
 use x11rb::connection::Connection;
-use x11rb::protocol::{randr::ConnectionExt as _, shm, shm::ConnectionExt as _, xfixes::ConnectionExt as _, xproto::{Atom, AtomEnum, ConnectionExt as _, ImageFormat, KeyButMask, MapState}};
+use x11rb::protocol::{composite::ConnectionExt as _, randr::ConnectionExt as _, shm, shm::ConnectionExt as _, xfixes::ConnectionExt as _, xproto::{Atom, AtomEnum, ConnectionExt as _, ImageFormat, KeyButMask, MapState, WindowClass}};
 use x11rb::rust_connection::RustConnection;
 
 pub fn is_wayland() -> bool {
@@ -48,6 +48,37 @@ fn x11_targets() -> Result<Targets, Box<dyn std::error::Error>> {
     Ok(t)
 }
 
+/// Our window, so that the grab knows which one to leave out.
+static OWN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+pub fn set_own_window(id: u32) {
+    OWN.store(id, std::sync::atomic::Ordering::Relaxed);
+}
+/// Whether the recording leaves our own bar out: a compositor keeps the picture of every window,
+/// so what lies below the bar can be put back.
+pub fn bar_hidden() -> bool {
+    static SEEN: Mutex<Option<(std::time::Instant, bool)>> = Mutex::new(None);
+    if is_wayland() || OWN.load(std::sync::atomic::Ordering::Relaxed) == 0 {
+        return false;
+    }
+    let mut s = SEEN.lock().unwrap();
+    if let Some((at, yes)) = *s {
+        if at.elapsed().as_secs() < 2 {
+            return yes;
+        }
+    }
+    let ask = || -> Result<bool, Box<dyn std::error::Error>> {
+        let (c, n) = x11rb::connect(None)?;
+        let r = &c.setup().roots[n];
+        let depth = r.root_depth;
+        let a = c.intern_atom(false, format!("_NET_WM_CM_S{n}").as_bytes())?.reply()?.atom;
+        let owner = c.get_selection_owner(a)?.reply()?.owner;
+        Ok(owner != 0 && depth != 30 && c.composite_query_version(0, 4)?.reply().is_ok_and(|v| v.minor_version >= 2))
+    };
+    let yes = ask().unwrap_or(false);
+    *s = Some((std::time::Instant::now(), yes));
+    yes
+}
+
 struct Seg {
     id: shm::Seg,
     ptr: *mut u8,
@@ -62,6 +93,9 @@ struct X11 {
     cur: usize,
     first: bool,
     pacer: Pacer,
+    /// The wallpaper, when the desktop says where it is.
+    wall: Atom,
+    clean: bool,
 }
 unsafe impl Send for X11 {}
 
@@ -99,9 +133,91 @@ fn x11_open(want: Area, fps: u32, cursor: Cursor) -> Result<X11, Box<dyn std::er
         }
     };
     let seg = [mk()?, mk()?];
-    Ok(X11 { c, root, a, cursor, seg, cur: 0, first: true, pacer: Pacer::new(fps) })
+    let wall = c.intern_atom(false, b"_XROOTPMAP_ID")?.reply()?.atom;
+    let clean = bar_hidden() && c.composite_query_version(0, 4)?.reply().is_ok();
+    Ok(X11 { c, root, a, cursor, seg, cur: 0, first: true, pacer: Pacer::new(fps), wall, clean })
 }
 impl X11 {
+    /// Puts back what our bar covers: the wallpaper and every other window there, from the lowest up.
+    fn remove_bar(&mut self) -> Result<(), Box<dyn std::error::Error>> {
+        let Some(bar) = super::bar() else { return Ok(()) };
+        // One pixel more on each side, and only what is in the picture.
+        let r = Area { x: bar.x - 1, y: bar.y - 1, w: bar.w + 2, h: bar.h + 2 };
+        let (x0, y0) = (r.x.max(self.a.x), r.y.max(self.a.y));
+        let (x1, y1) = ((r.x + r.w).min(self.a.x + self.a.w), (r.y + r.h).min(self.a.y + self.a.h));
+        if x1 <= x0 || y1 <= y0 {
+            return Ok(());
+        }
+        let (w, h) = ((x1 - x0) as usize, (y1 - y0) as usize);
+        let own = OWN.load(std::sync::atomic::Ordering::Relaxed);
+        let kids = self.c.query_tree(self.root)?.reply()?.children;
+        let asked: Vec<_> = kids.iter().map(|&k| (k, self.c.get_window_attributes(k), self.c.get_geometry(k))).collect();
+        let mut out = vec![0u8; w * h * 4];
+        let mut lay = |g: (i32, i32, i32, i32), pix: u32, c: &RustConnection| -> Option<()> {
+            let (l, t) = (x0.max(g.0), y0.max(g.1));
+            let (rr, b) = (x1.min(g.0 + g.2), y1.min(g.1 + g.3));
+            if rr <= l || b <= t {
+                return None;
+            }
+            let i = c.get_image(ImageFormat::Z_PIXMAP, pix, (l - g.0) as i16, (t - g.1) as i16, (rr - l) as u16, (b - t) as u16, !0).ok()?.reply().ok()?;
+            let n = (rr - l) as usize * 4;
+            for (row, line) in i.data.chunks_exact(n).enumerate() {
+                let o = ((t - y0) as usize + row) * w * 4 + (l - x0) as usize * 4;
+                let to = &mut out[o..o + n];
+                if i.depth == 32 {
+                    for (d, s) in to.chunks_exact_mut(4).zip(line.chunks_exact(4)) {
+                        let ia = 255 - s[3] as u32;
+                        for k in 0..3 {
+                            d[k] = (s[k] as u32 + (d[k] as u32 * ia + 127) / 255).min(255) as u8;
+                        }
+                    }
+                } else {
+                    to.copy_from_slice(line);
+                }
+            }
+            Some(())
+        };
+        let wall = self.c.get_property(false, self.root, self.wall, AtomEnum::PIXMAP, 0, 1)?.reply()?.value32().and_then(|mut v| v.next());
+        if let Some(p) = wall.filter(|p| *p != 0) {
+            if let Ok(g) = self.c.get_geometry(p)?.reply() {
+                lay((0, 0, g.width as i32, g.height as i32), p, &self.c);
+            }
+        }
+        for (k, attr, geo) in asked {
+            let (Ok(attr), Ok(geo)) = (attr?.reply(), geo?.reply()) else { continue };
+            let g = (geo.x as i32, geo.y as i32, geo.width as i32 + geo.border_width as i32 * 2, geo.height as i32 + geo.border_width as i32 * 2);
+            let apart = g.0 >= x1 || g.1 >= y1 || g.0 + g.2 <= x0 || g.1 + g.3 <= y0;
+            if apart || attr.map_state != MapState::VIEWABLE || attr.class != WindowClass::INPUT_OUTPUT || self.ours(k, own) {
+                continue;
+            }
+            let pix = self.c.generate_id()?;
+            if self.c.composite_name_window_pixmap(k, pix)?.check().is_ok() {
+                lay(g, pix, &self.c);
+                self.c.free_pixmap(pix)?;
+            }
+        }
+        let s = &self.seg[self.cur];
+        let buf = unsafe { std::slice::from_raw_parts_mut(s.ptr, s.len) };
+        for (row, line) in out.chunks_exact(w * 4).enumerate() {
+            let o = (((y0 - self.a.y) as usize + row) * self.a.w as usize + (x0 - self.a.x) as usize) * 4;
+            buf[o..o + w * 4].copy_from_slice(line);
+        }
+        Ok(())
+    }
+    /// Whether this is our window, or the frame that the window manager put around it.
+    fn ours(&self, top: u32, own: u32) -> bool {
+        let mut w = own;
+        for _ in 0..6 {
+            if w == top {
+                return true;
+            }
+            match self.c.query_tree(w).ok().and_then(|r| r.reply().ok()) {
+                Some(t) if t.parent != self.root && t.parent != 0 => w = t.parent,
+                _ => return false,
+            }
+        }
+        false
+    }
     fn draw_cursor(&mut self) -> Option<()> {
         let k = self.c.xfixes_get_cursor_image().ok()?.reply().ok()?;
         let (w, h) = (k.width as i32, k.height as i32);
@@ -231,6 +347,9 @@ impl Screen for X11 {
             .map_err(|e| e.to_string())?
             .reply()
             .map_err(|_| "the screen changed size; recording stopped".to_string())?;
+        if self.clean {
+            let _ = self.remove_bar();
+        }
         if self.cursor {
             self.draw_cursor();
         }
