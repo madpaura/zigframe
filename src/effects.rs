@@ -156,14 +156,28 @@ pub fn green(f: &mut Yuv, wall: [u8; 3], reach: f64) -> Mask {
     let (w, h) = (f.w / 2, f.h / 2);
     // Everything around the wall's hue counts, whatever its brightness.
     let (from, to) = (strong * (1.0 - reach as f32) * 0.55, strong * (1.0 - reach as f32 * 0.6));
+    // Camera noise is judged over a small square, or it would shine through as specks.
+    let calm = |p: &[u8]| {
+        let mut o = vec![0u8; w * h];
+        o.par_chunks_mut(w).enumerate().for_each(|(y, o)| {
+            let rows = [y.saturating_sub(1), y, (y + 1).min(h - 1)].map(|y| &p[y * w..][..w]);
+            for x in 0..w {
+                let (l, r) = (x.saturating_sub(1), (x + 1).min(w - 1));
+                o[x] = (rows.iter().map(|q| q[l] as u32 + q[x] as u32 + q[r] as u32).sum::<u32>() / 9) as u8;
+            }
+        });
+        o
+    };
+    let (cu, cv) = (calm(&f.u), calm(&f.v));
     let mut a = vec![0u8; w * h];
-    a.par_chunks_mut(w).zip(f.u.par_chunks_mut(w)).zip(f.v.par_chunks_mut(w)).for_each(|((a, u), v)| {
+    a.par_chunks_mut(w).zip(cu.par_chunks(w).zip(cv.par_chunks(w))).zip(f.u.par_chunks_mut(w)).zip(f.v.par_chunks_mut(w)).for_each(|(((a, (cu, cv)), u), v)| {
         for i in 0..w {
-            let (x, y) = (u[i] as f32 - 128.0, v[i] as f32 - 128.0);
+            let (x, y) = (cu[i] as f32 - 128.0, cv[i] as f32 - 128.0);
             let along = x * du + y * dv;
             let across = (x * dv - y * du).abs();
             let wall = along - across * 1.2;
-            a[i] = ((1.0 - (wall - from) / (to - from).max(1.0)).clamp(0.0, 1.0) * 255.0) as u8;
+            let keep = 1.0 - (wall - from) / (to - from).max(1.0);
+            a[i] = (((keep - 0.12) / 0.76).clamp(0.0, 1.0) * 255.0) as u8;
             let spill = along.max(0.0) * 0.8;
             if spill > 0.0 {
                 u[i] = (u[i] as f32 - spill * du) as u8;

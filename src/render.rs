@@ -374,7 +374,7 @@ impl Renderer {
                     let mut own = effects::tuned(&v, &c.cam.tune);
                     let mask = match c.cam.behind {
                         Behind::Keep => None,
-                        Behind::Person => self.person.mask(&v),
+                        Behind::Person => Some(self.person.mask(c.media, &v)),
                         Behind::Green => Some(effects::green(own.get_or_insert_with(|| v.to_owned()), c.cam.green, c.cam.reach)),
                     };
                     let gone = mask.is_some() && !c.cam.soften;
