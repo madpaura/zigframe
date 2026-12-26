@@ -1,10 +1,11 @@
 //! Draws one finished frame of the project. Preview and export share this code, so they always match.
 use crate::media::{Decoder, View, Yuv};
+use crate::{mouse, paint};
 use crate::project::*;
 use crate::scale::{RectF, blit};
 use crate::text::{Fonts, Sprite};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
 
 type Key = (Id, bool);
@@ -24,36 +25,114 @@ pub struct Renderer {
     warm: Vec<Warm>,
     fonts: Option<Fonts>,
     sprites: HashMap<String, (Sprite, u64)>,
-    back: Option<((usize, usize, usize), Yuv)>,
+    back: Option<(String, Yuv)>,
+    /// The backdrop with the shadow of a picture that is standing still.
+    shaded: Option<(String, Option<Yuv>)>,
+    photo: Option<(PathBuf, Option<image::RgbImage>)>,
     tick: u64,
     /// Export quality scaling.
     pub sharp: bool,
 }
 
+/// Where the pictures of a clip go: (area, fill it, corner radius).
+type Spot = Option<(RectF, bool, f64)>;
+
+/// The camera inset. While the screen is zoomed in it can shrink towards its corner.
+pub fn cam_rect(c: &Clip, fw: f64, fh: f64, zoom: f64) -> RectF {
+    let h = c.cam_size * fh;
+    let w = if c.cam_shape == Shape::Circle { h } else { h * c.cam.ratio };
+    let r = RectF::new(c.cam_pos.0 * fw - w / 2.0, c.cam_pos.1 * fh - h / 2.0, w, h);
+    let k = if c.cam.shrink { 1.0 - 0.4 * ((zoom - 1.0) / 0.5).clamp(0.0, 1.0) } else { 1.0 };
+    let side = |v: f64| if v > 0.5 { 1.0 } else { 0.0 };
+    RectF::new(r.x + (w - w * k) * side(c.cam_pos.0), r.y + (h - h * k) * side(c.cam_pos.1), w * k, h * k)
+}
+
+fn spots(p: &Project, c: &Clip, m: &Media, fw: f64, fh: f64, zoom: f64) -> (Spot, Spot) {
+    let pad = p.look.padding * fw.min(fh);
+    let stage = RectF::new(pad, pad, fw - 2.0 * pad, fh - 2.0 * pad);
+    let radius = p.look.radius * fw.min(fh);
+    match if m.camera.is_some() { c.layout } else { Layout::Screen } {
+        Layout::Screen => (Some((stage, c.fill, radius)), None),
+        Layout::Camera => (None, Some((stage, true, radius))),
+        Layout::ScreenCam => {
+            let b = cam_rect(c, fw, fh, zoom);
+            let r = match c.cam_shape {
+                Shape::Circle => b.h,
+                Shape::Rounded => b.h * c.cam.round,
+                Shape::Square => 0.0,
+            };
+            (Some((stage, c.fill, radius)), Some((b, true, r)))
+        }
+        Layout::Split => {
+            let g = pad * 0.5;
+            if fh > fw {
+                let hh = stage.h / 2.0 - g / 2.0;
+                (Some((RectF { h: hh, ..stage }, true, radius)), Some((RectF { y: stage.y + stage.h - hh, h: hh, ..stage }, true, radius)))
+            } else {
+                let cw = stage.w * 0.3 - g / 2.0;
+                (Some((RectF { w: stage.w * 0.7 - g / 2.0, ..stage }, c.fill, radius)), Some((RectF { x: stage.x + stage.w - cw, w: cw, ..stage }, true, radius)))
+            }
+        }
+    }
+}
+
+/// The part of a picture that is used, and where it lands.
+fn fitted(sw: f64, sh: f64, crop: [f64; 4], area: RectF, fill: bool) -> (RectF, RectF) {
+    let src = RectF::new(crop[0] * sw, crop[1] * sh, sw * (1.0 - crop[0] - crop[2]), sh * (1.0 - crop[1] - crop[3]));
+    if fill { (src.fit(area.w / area.h, false), area) } else { (src, area.fit(src.w / src.h, false)) }
+}
+
+/// Turns a place in the recorded picture (0..1) into a place on the unzoomed canvas.
+fn on_canvas(m: &Media, (src, to): (RectF, RectF), at: [f64; 2]) -> (f64, f64) {
+    (to.x + (at[0] * m.size.0 as f64 - src.x) / src.w * to.w, to.y + (at[1] * m.size.1 as f64 - src.y) / src.h * to.h)
+}
+
+/// Middle of a view that follows the mouse, in canvas fractions.
+fn followed(p: &Project, t: f64, scale: f64) -> Option<(f64, f64)> {
+    let (i, start) = p.clip_at(t)?;
+    let c = &p.clips[i];
+    let m = p.media(c.media)?;
+    let track = mouse::get(m.mouse.as_ref()?)?;
+    let (fw, fh) = (p.aspect.ratio(), 1.0);
+    let (area, fill, _) = spots(p, c, m, fw, fh, 1.0).0?;
+    let f = fitted(m.size.0 as f64, m.size.1 as f64, c.crop, area, fill);
+    // How much of the recording the view spans, which differs from `scale` with a border or a crop.
+    let shown = (f.0.w / m.size.0 as f64 * fw / f.1.w).max(f.0.h / m.size.1 as f64 * fh / f.1.h) / scale;
+    let (x, y) = on_canvas(m, f, track.camera(c.src_in + (t - start) * c.speed, 1.0 / shown.min(0.95)));
+    Some((x / fw, y / fh))
+}
+
 /// Where the zoom looks at time t: (scale, view x, view y) in canvas fractions.
 pub fn zoom_at(p: &Project, t: f64) -> (f64, f64, f64) {
-    let mut best = (1.0, 0.0, 0.0);
+    let mut best: Option<(f64, f64, f64, f64, bool)> = None;
     for o in &p.overlays {
-        if let Kind::Zoom { x, y, scale } = o.kind {
+        if let Kind::Zoom { x, y, scale, follow } = o.kind {
             if t >= o.start && t < o.end() {
-                let s = 1.0 + (scale - 1.0) * o.ease(t, 0.5);
-                if s > best.0 {
-                    best = (s, (x - 0.5 / s).clamp(0.0, 1.0 - 1.0 / s), (y - 0.5 / s).clamp(0.0, 1.0 - 1.0 / s));
+                let s = 1.0 + (scale - 1.0) * o.ease(t, 0.6);
+                if best.is_none_or(|b| s > b.0) {
+                    best = Some((s, x, y, scale, follow));
                 }
             }
         }
     }
-    best
+    let Some((s, x, y, scale, follow)) = best else { return (1.0, 0.0, 0.0) };
+    let (x, y) = if follow { followed(p, t, scale).unwrap_or((x, y)) } else { (x, y) };
+    // While zooming in, the view heads straight for its final frame.
+    let edge = |v: f64| (v - 0.5 / scale).clamp(0.0, 1.0 - 1.0 / scale);
+    let k = if scale > 1.0 { (1.0 - 1.0 / s) / (1.0 - 1.0 / scale) } else { 0.0 };
+    (s, edge(x) * k, edge(y) * k)
 }
 
 impl Renderer {
     pub fn new(sharp: bool) -> Self {
-        Renderer { slots: HashMap::new(), warm: vec![], fonts: None, sprites: HashMap::new(), back: None, tick: 0, sharp }
+        Renderer { slots: HashMap::new(), warm: vec![], fonts: None, sprites: HashMap::new(), back: None, shaded: None, photo: None, tick: 0, sharp }
     }
 
-    fn open(key: Key, path: &PathBuf, slots: &mut HashMap<Key, Slot>, warm: &mut Vec<Warm>, tick: u64) {
+    fn open<'a>(key: Key, path: &PathBuf, slots: &'a mut HashMap<Key, Slot>, warm: &mut Vec<Warm>, tick: u64) -> Option<&'a mut Decoder> {
         if slots.get(&key).is_some_and(|s| s.path == *path) {
-            return;
+            let s = slots.get_mut(&key)?;
+            s.used = tick;
+            return s.dec.as_mut();
         }
         let dec = match warm.iter().position(|w| w.key == key && w.path == *path) {
             Some(i) => warm.remove(i).rx.recv().ok().flatten(),
@@ -65,6 +144,7 @@ impl Renderer {
             }
         }
         slots.insert(key, Slot { dec, path: path.clone(), used: tick });
+        slots.get_mut(&key)?.dec.as_mut()
     }
 
     /// Get the next clip's decoder going before the cut arrives, so playback does not stutter there.
@@ -100,71 +180,82 @@ impl Renderer {
 
     pub fn frame(&mut self, p: &Project, t: f64, w: usize, h: usize) -> Yuv {
         self.tick += 1;
-        let mut out = self.backdrop(p.look.backdrop, w, h);
+        let mut out = Yuv::default();
         let (fw, fh) = (w as f64, h as f64);
         let zoom = zoom_at(p, t);
         let zoomed = |r: RectF| RectF::new((r.x / fw - zoom.1) * zoom.0 * fw, (r.y / fh - zoom.2) * zoom.0 * fh, r.w * zoom.0, r.h * zoom.0);
+        let plain = |r: RectF| r;
 
         if let Some((i, start)) = p.clip_at(t).filter(|&(i, s)| t < s + p.clips[i].len()) {
             let c = &p.clips[i];
             self.prepare(p, i, start + c.len() - t);
             if let Some(m) = p.media(c.media) {
                 let src_t = (c.src_in + (t - start) * c.speed).min(c.src_out - 1e-4);
-                let pad = p.look.padding * fw.min(fh);
-                let stage = RectF::new(pad, pad, fw - 2.0 * pad, fh - 2.0 * pad);
-                let radius = p.look.radius * fw.min(fh);
-                let has_cam = m.camera.is_some();
-                let layout = match c.layout {
-                    Layout::ScreenCam | Layout::Split | Layout::Camera if !has_cam => Layout::Screen,
-                    l => l,
-                };
-                let bubble = c.cam_size * fh;
-                let (screen, cam) = match layout {
-                    Layout::Screen => (Some((stage, c.fill, radius)), None),
-                    Layout::Camera => (None, Some((stage, true, radius))),
-                    Layout::ScreenCam => {
-                        let r = match c.cam_shape {
-                            Shape::Circle => bubble,
-                            Shape::Rounded => bubble * 0.12,
-                            Shape::Square => 0.0,
-                        };
-                        let bw = if c.cam_shape == Shape::Circle { bubble } else { bubble * 4.0 / 3.0 };
-                        let b = RectF::new(c.cam_pos.0 * fw - bw / 2.0, c.cam_pos.1 * fh - bubble / 2.0, bw, bubble);
-                        (Some((stage, c.fill, radius)), Some((b, true, r)))
-                    }
-                    Layout::Split => {
-                        let g = pad * 0.5;
-                        if fh > fw {
-                            let hh = stage.h / 2.0 - g / 2.0;
-                            (Some((RectF { h: hh, ..stage }, true, radius)), Some((RectF { y: stage.y + stage.h - hh, h: hh, ..stage }, true, radius)))
-                        } else {
-                            let cw = stage.w * 0.3 - g / 2.0;
-                            (Some((RectF { w: stage.w * 0.7 - g / 2.0, ..stage }, c.fill, radius)), Some((RectF { x: stage.x + stage.w - cw, w: cw, ..stage }, true, radius)))
+                let (screen, cam) = spots(p, c, m, fw, fh, zoom.0);
+                let screen = screen.and_then(|s| Some((s, m.video.as_ref()?)));
+                let cam = cam.and_then(|s| Some((s, m.camera.as_ref()?)));
+                let edge = p.look.shadow * fw.min(fh) * 0.06;
+
+                if let Some(((area, fill, r), path)) = screen {
+                    let v = Self::open((c.id, false), path, &mut self.slots, &mut self.warm, self.tick).and_then(|d| d.at(src_t));
+                    let (sw, sh) = v.as_ref().map_or((m.size.0 as f64, m.size.1 as f64), |v| (v.w as f64, v.h as f64));
+                    let place = fitted(sw, sh, c.crop, area, fill);
+                    let to = zoomed(snap(place.1));
+                    let r = r * zoom.0;
+                    // A backdrop that nobody can see is not worth drawing.
+                    let covered = v.is_some() && r < 0.5 && to.x <= 0.0 && to.y <= 0.0 && to.x + to.w >= fw && to.y + to.h >= fh;
+                    match (&v, p.look.kind) {
+                        _ if covered => out = Yuv::new(w, h),
+                        (Some(v), Back::Screen) => {
+                            out = Yuv::new(w, h);
+                            blurred(v, p.look.blur, &mut out);
+                            paint::shadow(&mut out, to, r, edge * zoom.0, 0.6);
                         }
+                        _ => out = Self::backdrop(&p.look, w, h, (to, r, edge * zoom.0), &mut self.back, &mut self.shaded, &mut self.photo),
                     }
-                };
-                // The camera bubble stays put while the screen zooms behind it.
-                if let (Some((area, fill, r)), Some(path)) = (screen, &m.video) {
-                    Self::open((c.id, false), path, &mut self.slots, &mut self.warm, self.tick);
-                    let s = self.slots.get_mut(&(c.id, false)).unwrap();
-                    s.used = self.tick;
-                    if let Some(v) = s.dec.as_mut().and_then(|d| d.at(src_t)) {
-                        place(&v, c.crop, &mut out, area, fill, r * zoom.0, self.sharp, &zoomed);
+                    if let Some(v) = v {
+                        blit(&v, place.0, &mut out, to, r, self.sharp);
                     }
-                }
-                if let (Some((area, fill, r)), Some(path)) = (cam, &m.camera) {
-                    Self::open((c.id, true), path, &mut self.slots, &mut self.warm, self.tick);
-                    let s = self.slots.get_mut(&(c.id, true)).unwrap();
-                    s.used = self.tick;
-                    if let Some(v) = s.dec.as_mut().and_then(|d| d.at(src_t)) {
-                        place(&v, [0.0; 4], &mut out, area, fill, r, self.sharp, &|r| r);
+                    if let Some(track) = m.mouse.as_ref().and_then(|f| mouse::get(f)) {
+                        draw_pointer(p, &track, src_t, c.speed, &mut out, to, zoom.0, &|at| {
+                            let (x, y) = on_canvas(m, fitted(m.size.0 as f64, m.size.1 as f64, c.crop, area, fill), at);
+                            let r = zoomed(RectF::new(x, y, 0.0, 0.0));
+                            (r.x, r.y)
+                        });
                     }
                 }
+                if let Some(((area, _, r), path)) = cam {
+                    if out.w == 0 {
+                        out = Self::backdrop(&p.look, w, h, (snap(area), r, edge), &mut self.back, &mut self.shaded, &mut self.photo);
+                    }
+                    let inset = c.layout == Layout::ScreenCam;
+                    if let Some(v) = Self::open((c.id, true), path, &mut self.slots, &mut self.warm, self.tick).and_then(|d| d.at(src_t)) {
+                        let flipped = c.cam.mirror.then(|| mirrored(&v));
+                        let v = flipped.as_ref().map_or(v, |f| f.view());
+                        let cut = (1.0 - 1.0 / c.cam.zoom.max(1.0)) / 2.0;
+                        let place = fitted(v.w as f64, v.h as f64, [cut; 4], area, true);
+                        let to = plain(snap(place.1));
+                        if inset {
+                            let r = r.min(to.h / 2.0).min(to.w / 2.0);
+                            let rim = c.cam.border * to.h;
+                            paint::shadow(&mut out, to, r + rim, c.cam.shadow * to.h * 0.16, 0.55);
+                            if rim > 0.3 {
+                                paint::plate(&mut out, to, r, rim, c.cam.border_color);
+                            }
+                        }
+                        blit(&v, place.0, &mut out, to, r, self.sharp);
+                    }
+                }
+            }
+            if out.w == 0 {
+                out = Self::backdrop(&p.look, w, h, Default::default(), &mut self.back, &mut self.shaded, &mut self.photo);
             }
             let f = [(c.fade_in, t - start), (c.fade_out, start + c.len() - t)].iter().map(|&(d, x)| if d > 0.0 { (x / d).clamp(0.0, 1.0) } else { 1.0 }).fold(1.0, f64::min);
             if f < 1.0 {
                 darken(&mut out, f);
             }
+        } else {
+            out = Self::backdrop(&p.look, w, h, Default::default(), &mut self.back, &mut self.shaded, &mut self.photo);
         }
 
         for o in p.overlays.iter().filter(|o| t >= o.start && t < o.end()) {
@@ -205,43 +296,150 @@ impl Renderer {
         &e.0
     }
 
-    fn backdrop(&mut self, i: usize, w: usize, h: usize) -> Yuv {
-        let key = (i, w, h);
-        if self.back.as_ref().is_none_or(|b| b.0 != key) {
-            let (_, a, b) = BACKDROPS[i.min(BACKDROPS.len() - 1)];
-            let mut px = vec![0u8; w * h * 4];
-            for y in 0..h {
-                for x in 0..w {
-                    let t = (x as f32 / w as f32 + y as f32 / h as f32) / 2.0;
-                    for k in 0..3 {
-                        // A little ordered noise hides banding.
-                        let n = ((x * 7 + y * 13 + (x ^ y) * 5) % 16) as f32 / 16.0;
-                        px[(y * w + x) * 4 + k] = (a[k] as f32 + (b[k] as f32 - a[k] as f32) * t + if a == b { 0.0 } else { n }).min(255.0) as u8;
-                    }
-                }
-            }
-            let mut f = Yuv::default();
-            f.load_bgra(&px, w * 4, w, h, true);
-            self.back = Some((key, f));
+    /// The background, with the shadow of the picture at `cast` (place, corner radius, size) on it.
+    #[allow(clippy::type_complexity)]
+    fn backdrop(l: &Look, w: usize, h: usize, cast: (RectF, f64, f64), back: &mut Option<(String, Yuv)>, shaded: &mut Option<(String, Option<Yuv>)>, photo: &mut Option<(PathBuf, Option<image::RgbImage>)>) -> Yuv {
+        let key = format!("{:?}{}{:?}{:?}{}|{w}x{h}", l.kind, l.backdrop, l.colors, l.picture, l.blur);
+        if back.as_ref().is_none_or(|b| b.0 != key) {
+            let pic = l.picture.as_ref().filter(|_| l.kind == Back::Picture).and_then(|f| picture(f, l.blur, w, h, photo));
+            let (a, b) = match l.kind {
+                Back::Color => (l.colors[0], l.colors[1]),
+                Back::Preset => (BACKDROPS[l.backdrop.min(BACKDROPS.len() - 1)].1, BACKDROPS[l.backdrop.min(BACKDROPS.len() - 1)].2),
+                _ => ([24; 3], [24; 3]),
+            };
+            *back = Some((key.clone(), pic.unwrap_or_else(|| gradient(a, b, w, h))));
+            *shaded = None;
         }
-        self.back.as_ref().unwrap().1.clone()
+        let base = &back.as_ref().unwrap().1;
+        let (r, rad, size) = cast;
+        if size < 1.0 || r.w <= 0.0 {
+            return base.clone();
+        }
+        // Shadows are kept only once the picture stands still: during a zoom each one is used once.
+        let key = format!("{key}{:.1},{:.1},{:.1},{:.1},{rad:.1},{size:.1}", r.x, r.y, r.w, r.h);
+        let again = shaded.as_ref().is_some_and(|s| s.0 == key);
+        if let Some((_, Some(f))) = shaded.as_ref().filter(|_| again) {
+            return f.clone();
+        }
+        let mut f = base.clone();
+        paint::shadow(&mut f, r, rad, size, 0.6);
+        *shaded = Some((key, again.then(|| f.clone())));
+        f
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn place(v: &View, crop: [f64; 4], out: &mut Yuv, area: RectF, fill: bool, radius: f64, sharp: bool, zoomed: &dyn Fn(RectF) -> RectF) {
-    let (sw, sh) = (v.w as f64, v.h as f64);
-    let mut src = RectF::new(crop[0] * sw, crop[1] * sh, sw * (1.0 - crop[0] - crop[2]), sh * (1.0 - crop[1] - crop[3]));
-    let mut to = area;
-    if fill {
-        src = src.fit(area.w / area.h, false);
-    } else {
-        to = area.fit(src.w / src.h, false);
+fn gradient(a: [u8; 3], b: [u8; 3], w: usize, h: usize) -> Yuv {
+    let mut px = vec![0u8; w * h * 4];
+    for y in 0..h {
+        for x in 0..w {
+            let t = (x as f32 / w as f32 + y as f32 / h as f32) / 2.0;
+            for k in 0..3 {
+                // A little ordered noise hides banding.
+                let n = ((x * 7 + y * 13 + (x ^ y) * 5) % 16) as f32 / 16.0;
+                px[(y * w + x) * 4 + k] = (a[k] as f32 + (b[k] as f32 - a[k] as f32) * t + if a == b { 0.0 } else { n }).min(255.0) as u8;
+            }
+        }
     }
-    // Whole pixels keep a same-size recording untouched and sharp.
-    let snap = |v: f64| (v / 2.0).round() * 2.0;
-    let to = RectF::new(snap(to.x), snap(to.y), snap(to.w), snap(to.h));
-    blit(v, src, out, zoomed(to), radius, sharp);
+    let mut f = Yuv::default();
+    f.load_bgra(&px, w * 4, w, h, true);
+    f
+}
+
+/// A picture file that covers the canvas. The decoded file is kept at a modest size for reuse.
+fn picture(file: &Path, blur: f64, w: usize, h: usize, photo: &mut Option<(PathBuf, Option<image::RgbImage>)>) -> Option<Yuv> {
+    if photo.as_ref().is_none_or(|p| p.0 != file) {
+        let i = image::ImageReader::open(file).ok().and_then(|r| r.with_guessed_format().ok()).and_then(|r| r.decode().ok());
+        *photo = Some((file.to_path_buf(), i.map(|i| if i.width().max(i.height()) > 3840 { i.thumbnail(3840, 3840) } else { i }.to_rgb8())));
+    }
+    let i = photo.as_ref()?.1.as_ref()?;
+    let (iw, ih) = (i.width() as usize & !1, i.height() as usize & !1);
+    if iw < 2 || ih < 2 {
+        return None;
+    }
+    let px: Vec<u8> = i.pixels().flat_map(|p| [p[0], p[1], p[2], 255]).collect();
+    let mut f = Yuv::default();
+    f.load_bgra(&px, i.width() as usize * 4, iw, ih, true);
+    let mut out = Yuv::new(w, h);
+    if blur > 0.01 {
+        blurred(&f.view(), blur, &mut out);
+    } else {
+        let all = RectF::new(0.0, 0.0, w as f64, h as f64);
+        blit(&f.view(), RectF::new(0.0, 0.0, iw as f64, ih as f64).fit(w as f64 / h as f64, false), &mut out, all, 0.0, true);
+    }
+    Some(out)
+}
+
+/// Fills the canvas with an out-of-focus copy: shrink, soften, enlarge. Fast enough for every frame.
+fn blurred(v: &View, amount: f64, out: &mut Yuv) {
+    let (w, h) = (out.w as f64, out.h as f64);
+    // The number of details left across the long side.
+    let n = 200.0 * (0.12f64).powf(amount.clamp(0.0, 1.0));
+    let k = n / w.max(h);
+    let mut small = Yuv::new((w * k) as usize + 2, (h * k) as usize + 2);
+    let to = RectF::new(0.0, 0.0, small.w as f64, small.h as f64);
+    blit(v, RectF::new(0.0, 0.0, v.w as f64, v.h as f64).fit(w / h, false), &mut small, to, 0.0, false);
+    for (p, w) in [(&mut small.y, small.w), (&mut small.u, small.w / 2), (&mut small.v, small.w / 2)] {
+        for _ in 0..2 {
+            soften(p, w);
+        }
+    }
+    let from = RectF::new(0.0, 0.0, small.w as f64, small.h as f64);
+    blit(&small.view(), from, out, RectF::new(0.0, 0.0, w, h), 0.0, true);
+}
+fn soften(p: &mut [u8], w: usize) {
+    let (h, s) = (p.len() / w, p.to_vec());
+    let at = |x: usize, y: usize| s[y * w + x] as u32;
+    for y in 0..h {
+        let (u, d) = (y.saturating_sub(1), (y + 1).min(h - 1));
+        for x in 0..w {
+            let (l, r) = (x.saturating_sub(1), (x + 1).min(w - 1));
+            p[y * w + x] = ((at(x, y) * 4 + (at(l, y) + at(r, y) + at(x, u) + at(x, d)) * 2 + at(l, u) + at(r, u) + at(l, d) + at(r, d) + 8) / 16) as u8;
+        }
+    }
+}
+
+fn mirrored(v: &View) -> Yuv {
+    let mut f = v.to_owned();
+    for (p, w) in [(&mut f.y, f.w), (&mut f.u, f.w / 2), (&mut f.v, f.w / 2)] {
+        p.chunks_exact_mut(w).for_each(|r| r.reverse());
+    }
+    f
+}
+
+/// The pointer with its click and highlight effects. `at` maps the recording to the canvas.
+#[allow(clippy::too_many_arguments)]
+fn draw_pointer(p: &Project, track: &mouse::Track, t: f64, speed: f64, out: &mut Yuv, area: RectF, zoom: f64, at: &dyn Fn([f64; 2]) -> (f64, f64)) {
+    let s = &p.pointer;
+    let m = track.at(t, s.smooth);
+    let inside = m.iter().all(|v| (0.0..=1.0).contains(v));
+    let (x, y) = at(m);
+    let unit = out.w.min(out.h) as f64 * 0.034 * zoom.sqrt();
+    let awake = if s.hide_idle { track.awake(t) } else { 1.0 };
+    if inside {
+        match s.highlight {
+            Highlight::None => {}
+            Highlight::Glow => paint::glow(out, x, y, unit * s.size.max(0.6) * 0.95, 0.38 * awake, s.color),
+            Highlight::Spotlight => paint::spotlight(out, area, x, y, unit * 5.0, 0.55 * awake),
+        }
+    }
+    if s.click != Click::None {
+        let life = 0.5 * speed;
+        for (c, pos) in track.clicks.iter().filter(|c| t >= c.0 && t < c.0 + life) {
+            let (x, y) = at([pos[0] as f64, pos[1] as f64]);
+            paint::ring(out, x, y, unit * s.size.max(0.6) * 1.1, (t - c) / life, s.click == Click::Ripple, s.color);
+        }
+    }
+    if s.show && inside {
+        // The pointer dips a little with the button, like a finger on glass.
+        let press = if track.down(t) { 0.86 } else { 1.0 };
+        paint::pointer(out, track.shape(t), x, y, unit * s.size * press, awake);
+    }
+}
+
+/// Whole pixels keep a same-size recording untouched and sharp.
+fn snap(r: RectF) -> RectF {
+    let s = |v: f64| (v / 2.0).round() * 2.0;
+    RectF::new(s(r.x), s(r.y), s(r.w), s(r.h))
 }
 
 fn darken(f: &mut Yuv, k: f64) {

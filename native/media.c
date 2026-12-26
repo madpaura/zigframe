@@ -369,15 +369,22 @@ ZrEnc *zr_enc_open(const char *path, const ZrEncOpts *o, char *err, int errlen) 
     e->v->gop_size = o->realtime ? o->fps : o->fps * 2;
     e->v->max_b_frames = o->realtime ? 0 : 2;
     if (e->fmt->oformat->flags & AVFMT_GLOBALHEADER) e->v->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
-    int q = av_clip(o->quality, 0, 2);
-    // YouTube's recommended upload bitrates scale with pixels; ~0.1 bit per pixel is comfortably above them.
-    int64_t br = (int64_t)((double)o->width * o->height * o->fps * (o->realtime ? 0.10 : 0.09 + 0.03 * q));
+    // GPU encoders need a slightly lower number for the same look.
+    int q = av_clip(o->effort, 0, 2), crf = av_clip(o->crf, 10, 40), gq = FFMAX(crf - 1, 10);
+    int64_t cap = o->realtime ? 0 : o->bitrate;
+    int64_t br = (int64_t)((double)o->width * o->height * o->fps * 0.10);
+    char num[16], gnum[16];
+    snprintf(num, sizeof num, "%d", crf); snprintf(gnum, sizeof gnum, "%d", gq);
+    if (cap > 0) {
+        e->v->bit_rate = cap; e->v->rc_max_rate = cap * 2; e->v->rc_buffer_size = (int)FFMIN(cap * 3, INT32_MAX);
+    }
 
     if (!strcmp(o->codec, "libx264")) {
         e->v->pix_fmt = AV_PIX_FMT_YUV420P;
         static const char *pre[] = {"superfast", "veryfast", "medium"};
         av_dict_set(&opt, "preset", o->realtime ? "ultrafast" : pre[q], 0);
-        av_dict_set(&opt, "crf", o->realtime ? "17" : q == 0 ? "20" : q == 1 ? "19" : "17", 0);
+        if (cap > 0) e->v->qmin = 14;  // simple pictures may stay well under the limit
+        else av_dict_set(&opt, "crf", num, 0);
         // Slice threads keep nothing back, so a sparse recording still reaches the disk at once.
         if (o->realtime) av_dict_set(&opt, "x264-params", "scenecut=0:rc-lookahead=0:sync-lookahead=0:sliced-threads=1", 0);
     } else if (!strcmp(o->codec, "h264_nvenc")) {
@@ -386,22 +393,25 @@ ZrEnc *zr_enc_open(const char *path, const ZrEncOpts *o, char *err, int errlen) 
         av_dict_set(&opt, "preset", o->realtime ? "p1" : pre[q], 0);
         av_dict_set(&opt, "tune", o->realtime ? "ll" : "hq", 0);
         av_dict_set(&opt, "rc", "vbr", 0);
-        av_dict_set(&opt, "cq", o->realtime ? "19" : q == 2 ? "18" : "21", 0);
-        e->v->bit_rate = 0; e->v->rc_max_rate = br * 4; e->v->rc_buffer_size = (int)FFMIN(br * 8, INT32_MAX);
+        if (cap <= 0) {
+            av_dict_set(&opt, "cq", gnum, 0);
+            e->v->bit_rate = 0; e->v->rc_max_rate = br * 4; e->v->rc_buffer_size = (int)FFMIN(br * 8, INT32_MAX);
+        }
     } else if (!strcmp(o->codec, "h264_amf")) {
         e->v->pix_fmt = AV_PIX_FMT_NV12;
         av_dict_set(&opt, "usage", o->realtime ? "lowlatency_high_quality" : "transcoding", 0);
         av_dict_set(&opt, "quality", o->realtime || q == 0 ? "speed" : q == 1 ? "balanced" : "quality", 0);
-        av_dict_set(&opt, "rc", "cqp", 0);
-        const char *qp = o->realtime ? "19" : q == 2 ? "18" : "21";
-        av_dict_set(&opt, "qp_i", qp, 0); av_dict_set(&opt, "qp_p", qp, 0);
+        av_dict_set(&opt, "rc", cap > 0 ? "vbr_peak" : "cqp", 0);
+        if (cap <= 0) { av_dict_set(&opt, "qp_i", gnum, 0); av_dict_set(&opt, "qp_p", gnum, 0); }
         e->v->max_b_frames = 0;
     } else if (!strcmp(o->codec, "h264_mf")) {
         e->v->pix_fmt = AV_PIX_FMT_NV12;
         av_dict_set(&opt, "hw_encoding", "1", 0);
         av_dict_set(&opt, "rate_control", "u_vbr", 0);
         av_dict_set(&opt, "scenario", o->realtime ? "display_remoting" : "archive", 0);
-        e->v->bit_rate = br * 3 / 2; e->v->max_b_frames = 0;
+        // No constant-quality mode here: turn the number into a rate, halving every 6 steps.
+        if (cap <= 0) e->v->bit_rate = (int64_t)(br * 1.5 * pow(2.0, (18 - crf) / 6.0));
+        e->v->max_b_frames = 0;
     } else if (vaapi) {
         what = "GPU encoder not available";
         if ((r = av_hwdevice_ctx_create(&e->hwdev, AV_HWDEVICE_TYPE_VAAPI, o->device, NULL, 0)) < 0) goto fail;
@@ -412,8 +422,8 @@ ZrEnc *zr_enc_open(const char *path, const ZrEncOpts *o, char *err, int errlen) 
         if ((r = av_hwframe_ctx_init(fr)) < 0) { av_buffer_unref(&fr); goto fail; }
         e->v->hw_frames_ctx = fr;
         e->v->pix_fmt = AV_PIX_FMT_VAAPI;
-        av_dict_set(&opt, "rc_mode", "CQP", 0);
-        e->v->global_quality = o->realtime ? 20 : q == 2 ? 18 : 21;
+        av_dict_set(&opt, "rc_mode", cap > 0 ? "VBR" : "CQP", 0);
+        if (cap <= 0) e->v->global_quality = gq;
         e->v->max_b_frames = 0;
     }
     if ((r = avcodec_open2(e->v, c, &opt)) < 0) { what = "encoder failed to start"; goto fail; }
@@ -425,7 +435,7 @@ ZrEnc *zr_enc_open(const char *path, const ZrEncOpts *o, char *err, int errlen) 
     if (o->audio) {
         const AVCodec *ac = avcodec_find_encoder(AV_CODEC_ID_AAC);
         e->a = avcodec_alloc_context3(ac);
-        e->a->sample_rate = 48000; e->a->sample_fmt = AV_SAMPLE_FMT_FLTP; e->a->bit_rate = 320000;
+        e->a->sample_rate = 48000; e->a->sample_fmt = AV_SAMPLE_FMT_FLTP; e->a->bit_rate = o->audio_bitrate > 0 ? o->audio_bitrate : 320000;
         av_channel_layout_default(&e->a->ch_layout, 2);
         e->a->time_base = (AVRational){1, 48000};
         if (e->fmt->oformat->flags & AVFMT_GLOBALHEADER) e->a->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;

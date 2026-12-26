@@ -24,6 +24,7 @@ typedef struct {
     struct spa_hook hook; struct spa_video_info_raw fmt; int have_fmt;
     pthread_mutex_t mu; pthread_cond_t cv;
     uint8_t *buf; size_t cap; int w, h, rgb; uint64_t seq, seen; int failed;
+    int ptr, ptr_text; double px, py; uint64_t pseq, pseen;  // pointer: 0 no data, 1 visible, 2 hidden
 } ZrPw;
 
 static int load(void) {
@@ -54,18 +55,64 @@ static void on_param(void *ud, uint32_t id, const struct spa_pod *param) {
     if (spa_format_video_raw_parse(param, &p->fmt) < 0) return;
     p->have_fmt = 1;
     uint8_t b[1024]; struct spa_pod_builder pb = SPA_POD_BUILDER_INIT(b, sizeof b);
-    const struct spa_pod *ps[2];
+    const struct spa_pod *ps[3];
     ps[0] = spa_pod_builder_add_object(&pb, SPA_TYPE_OBJECT_ParamBuffers, SPA_PARAM_Buffers,
         SPA_PARAM_BUFFERS_buffers, SPA_POD_CHOICE_RANGE_Int(4, 2, 16),
         SPA_PARAM_BUFFERS_dataType, SPA_POD_CHOICE_FLAGS_Int((1 << SPA_DATA_MemPtr) | (1 << SPA_DATA_MemFd)));
     ps[1] = spa_pod_builder_add_object(&pb, SPA_TYPE_OBJECT_ParamMeta, SPA_PARAM_Meta,
         SPA_PARAM_META_type, SPA_POD_Id(SPA_META_VideoCrop), SPA_PARAM_META_size, SPA_POD_Int(sizeof(struct spa_meta_region)));
-    p_pw_stream_update_params(p->stream, ps, 2);
+#define CURSOR_SIZE(w) (int)(sizeof(struct spa_meta_cursor) + sizeof(struct spa_meta_bitmap) + (w) * (w) * 4)
+    ps[2] = spa_pod_builder_add_object(&pb, SPA_TYPE_OBJECT_ParamMeta, SPA_PARAM_Meta,
+        SPA_PARAM_META_type, SPA_POD_Id(SPA_META_Cursor),
+        SPA_PARAM_META_size, SPA_POD_CHOICE_RANGE_Int(CURSOR_SIZE(64), CURSOR_SIZE(1), CURSOR_SIZE(384)));
+    p_pw_stream_update_params(p->stream, ps, 3);
+}
+
+// A text cursor is narrow with its hot spot in the middle; everything else is shown as an arrow.
+static int looks_like_text(const struct spa_meta_cursor *c, size_t room) {
+    if (c->bitmap_offset < sizeof *c || c->bitmap_offset + sizeof(struct spa_meta_bitmap) > room) return -1;
+    const struct spa_meta_bitmap *m = SPA_PTROFF(c, c->bitmap_offset, struct spa_meta_bitmap);
+    int w = m->size.width, h = m->size.height, x0 = w, x1 = -1, y0 = h, y1 = -1;
+    if (w <= 0 || h <= 0 || w > 512 || h > 512 || m->stride < w * 4 || c->bitmap_offset + (size_t)m->offset + (size_t)m->stride * h > room) return -1;
+    const uint8_t *px = SPA_PTROFF(m, m->offset, const uint8_t);
+    for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) if (px[y * m->stride + x * 4 + 3] > 100) {
+        if (x < x0) x0 = x;
+        if (x > x1) x1 = x;
+        if (y < y0) y0 = y;
+        if (y > y1) y1 = y;
+    }
+    return x1 >= x0 && (x1 - x0 + 1) * 2 <= y1 - y0 + 2 && c->hotspot.x > x0 && c->hotspot.x < x1;
+}
+
+static void read_pointer(ZrPw *p, struct spa_buffer *b) {
+    struct spa_meta *m = spa_buffer_find_meta(b, SPA_META_Cursor);
+    if (!m || m->size < sizeof(struct spa_meta_cursor) || !p->fmt.size.width) return;
+    const struct spa_meta_cursor *c = m->data;
+    struct spa_meta_region *r = spa_buffer_find_meta_data(b, SPA_META_VideoCrop, sizeof *r);
+    double ox = 0, oy = 0, w = p->fmt.size.width, h = p->fmt.size.height;
+    if (r && r->region.size.width && r->region.size.height) {
+        ox = r->region.position.x; oy = r->region.position.y; w = r->region.size.width; h = r->region.size.height;
+    }
+    int text = c->id && c->bitmap_offset ? looks_like_text(c, m->size) : -1;
+    pthread_mutex_lock(&p->mu);
+    p->ptr = c->id ? 1 : 2;
+    if (c->id) { p->px = (c->position.x - ox) / w; p->py = (c->position.y - oy) / h; }
+    if (text >= 0) p->ptr_text = text;
+    p->pseq++;
+    pthread_cond_broadcast(&p->cv);
+    pthread_mutex_unlock(&p->mu);
 }
 
 static void on_process(void *ud) {
     ZrPw *p = ud; struct pw_buffer *b = NULL, *n;
-    while ((n = p_pw_stream_dequeue_buffer(p->stream))) { if (b) p_pw_stream_queue_buffer(p->stream, b); b = n; }
+    while ((n = p_pw_stream_dequeue_buffer(p->stream))) {
+        read_pointer(p, n->buffer);
+        // Buffers without a picture only carry a pointer move.
+        struct spa_chunk *c = n->buffer->datas[0].chunk;
+        if (c->size == 0 || (c->flags & SPA_CHUNK_FLAG_CORRUPTED)) { p_pw_stream_queue_buffer(p->stream, n); continue; }
+        if (b) p_pw_stream_queue_buffer(p->stream, b);
+        b = n;
+    }
     if (!b) return;
     struct spa_data *d = &b->buffer->datas[0];
     if (d->data && d->chunk->size > 0 && !(d->chunk->flags & SPA_CHUNK_FLAG_CORRUPTED)) {
@@ -142,11 +189,19 @@ int zr_pw_acquire(ZrPw *p, int timeout_ms, const uint8_t **data, int *w, int *h,
     struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts);
     ts.tv_nsec += (timeout_ms % 1000) * 1000000L; ts.tv_sec += timeout_ms / 1000 + ts.tv_nsec / 1000000000L; ts.tv_nsec %= 1000000000L;
     pthread_mutex_lock(&p->mu);
-    while (p->seq == p->seen && !p->failed)
+    while (p->seq == p->seen && p->pseq == p->pseen && !p->failed)
         if (pthread_cond_timedwait(&p->cv, &p->mu, &ts)) break;
-    if (p->seq != p->seen) { p->seen = p->seq; *data = p->buf; *w = p->w; *h = p->h; *rgb = p->rgb; return 1; }
+    if (p->seq != p->seen) { p->seen = p->seq; p->pseen = p->pseq; *data = p->buf; *w = p->w; *h = p->h; *rgb = p->rgb; return 1; }
+    p->pseen = p->pseq;
     int f = p->failed;
     pthread_mutex_unlock(&p->mu);
     return f ? -1 : 0;
+}
+int zr_pw_pointer(ZrPw *p, double *x, double *y, int *text) {
+    pthread_mutex_lock(&p->mu);
+    *x = p->px; *y = p->py; *text = p->ptr_text;
+    int k = p->ptr;
+    pthread_mutex_unlock(&p->mu);
+    return k;
 }
 void zr_pw_release(ZrPw *p) { pthread_mutex_unlock(&p->mu); }

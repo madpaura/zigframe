@@ -7,6 +7,8 @@ use ::windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC,
 use ::windows::Win32::UI::WindowsAndMessaging::*;
 use ::windows::core::BOOL;
 
+use ::windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON};
+
 fn area(r: RECT) -> Area {
     Area { x: r.left, y: r.top, w: r.right - r.left, h: r.bottom - r.top }
 }
@@ -86,8 +88,24 @@ pub fn targets() -> Targets {
 struct Grab {
     d: Decoder,
     prev: Vec<u8>,
+    area: Area,
+    side: bool,
+}
+fn pointer_reader(a: Area) -> PointerReader {
+    // Handles as numbers: a raw handle cannot move to another thread.
+    let known = [(IDC_IBEAM, Shape::Text), (IDC_HAND, Shape::Hand)].map(|(id, s)| (unsafe { LoadCursorW(None, id) }.map(|c| c.0 as usize).unwrap_or(0), s));
+    Box::new(move || {
+        let mut i = CURSORINFO { cbSize: size_of::<CURSORINFO>() as u32, ..Default::default() };
+        unsafe { GetCursorInfo(&mut i) }.ok()?;
+        let shape = if i.flags != CURSOR_SHOWING { Shape::Hidden } else { known.iter().find(|k| k.0 != 0 && k.0 == i.hCursor.0 as usize).map_or(Shape::Arrow, |k| k.1) };
+        let down = [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON].iter().any(|k| unsafe { GetAsyncKeyState(k.0 as i32) } < 0);
+        Some(Pointer { x: (i.ptScreenPos.x - a.x) as f64 / a.w as f64, y: (i.ptScreenPos.y - a.y) as f64 / a.h as f64, shape, down })
+    })
 }
 impl Screen for Grab {
+    fn pointer(&mut self) -> Option<PointerReader> {
+        self.side.then(|| pointer_reader(self.area))
+    }
     fn next(&mut self, f: &mut dyn FnMut(Shot)) -> Res<bool> {
         match self.d.next()? {
             Some(Picture::Bgra { w, h, data, stride }) => {
@@ -105,7 +123,8 @@ impl Screen for Grab {
     }
 }
 
-pub fn open(want: Area, monitors: &[Monitor], fps: u32, cursor: bool, _token: Option<String>, _save: &mut dyn FnMut(String)) -> Res<Box<dyn Screen>> {
+pub fn open(want: Area, monitors: &[Monitor], fps: u32, cursor: Cursor, _token: Option<String>, _save: &mut dyn FnMut(String)) -> Res<Box<dyn Screen>> {
+    let (side, cursor) = (cursor == Cursor::Separate, cursor == Cursor::Drawn);
     let all = Targets { monitors: monitors.to_vec(), ..Default::default() }.bounds();
     let a = want.intersect(all);
     if a.w < 16 || a.h < 16 {
@@ -116,14 +135,14 @@ pub fn open(want: Area, monitors: &[Monitor], fps: u32, cursor: bool, _token: Op
         if let Some(o) = m.output.filter(|_| m.area.intersect(a) == a) {
             if let Ok(mut d) = Decoder::desktop(o, fps, [a.x - m.area.x, a.y - m.area.y, a.w, a.h], cursor) {
                 if matches!(d.next(), Ok(Some(Picture::Bgra { .. }))) {
-                    return Ok(Box::new(Grab { d, prev: vec![] }));
+                    return Ok(Box::new(Grab { d, prev: vec![], area: a, side }));
                 }
             }
         }
     }
     let o = format!("framerate={fps}:draw_mouse={}:offset_x={}:offset_y={}:video_size={}x{}", cursor as i32, a.x, a.y, a.w, a.h);
     let (d, _) = Decoder::device("gdigrab", "desktop", &o)?;
-    Ok(Box::new(Grab { d, prev: vec![] }))
+    Ok(Box::new(Grab { d, prev: vec![], area: a, side }))
 }
 
 pub fn cameras() -> Vec<(String, String)> {

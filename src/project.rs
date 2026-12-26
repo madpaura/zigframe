@@ -43,6 +43,9 @@ pub struct Media {
     pub video: Option<PathBuf>,
     pub size: (u32, u32),
     pub camera: Option<PathBuf>,
+    /// The pointer's path, when the picture does not show the pointer itself.
+    #[serde(default)]
+    pub mouse: Option<PathBuf>,
     /// 48 kHz stereo WAV files, read straight from disk.
     pub mic: Option<PathBuf>,
     pub mic_clean: Option<PathBuf>,
@@ -64,6 +67,29 @@ pub enum Shape {
     Rounded,
     Square,
 }
+/// How the camera picture is dressed when it sits on top of the screen.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CamStyle {
+    /// Width over height. Circles ignore it.
+    pub ratio: f64,
+    /// Corner radius of the rounded shape, as a fraction of the height.
+    pub round: f64,
+    /// Outline width as a fraction of the height.
+    pub border: f64,
+    pub border_color: [u8; 3],
+    pub shadow: f64,
+    pub mirror: bool,
+    pub zoom: f64,
+    /// Step aside while the screen is zoomed in.
+    pub shrink: bool,
+}
+impl Default for CamStyle {
+    fn default() -> Self {
+        CamStyle { ratio: 4.0 / 3.0, round: 0.12, border: 0.0, border_color: [255; 3], shadow: 0.0, mirror: false, zoom: 1.0, shrink: false }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Clip {
@@ -82,12 +108,13 @@ pub struct Clip {
     pub cam_pos: (f64, f64),
     pub cam_size: f64,
     pub cam_shape: Shape,
+    pub cam: CamStyle,
     pub fade_in: f64,
     pub fade_out: f64,
 }
 impl Default for Clip {
     fn default() -> Self {
-        Clip { id: 0, media: 0, src_in: 0.0, src_out: 0.0, speed: 1.0, volume: 1.0, muted: false, layout: Layout::ScreenCam, fill: false, crop: [0.0; 4], cam_pos: (0.89, 0.81), cam_size: 0.3, cam_shape: Shape::Circle, fade_in: 0.0, fade_out: 0.0 }
+        Clip { id: 0, media: 0, src_in: 0.0, src_out: 0.0, speed: 1.0, volume: 1.0, muted: false, layout: Layout::ScreenCam, fill: false, crop: [0.0; 4], cam_pos: (0.89, 0.81), cam_size: 0.3, cam_shape: Shape::Circle, cam: CamStyle::default(), fade_in: 0.0, fade_out: 0.0 }
     }
 }
 impl Clip {
@@ -106,7 +133,14 @@ pub enum TextStyle {
 pub enum Kind {
     Text { text: String, style: TextStyle, x: f64, y: f64, size: f64, color: [u8; 3], backing: bool },
     Image { path: PathBuf, x: f64, y: f64, w: f64, opacity: f32 },
-    Zoom { x: f64, y: f64, scale: f64 },
+    Zoom {
+        x: f64,
+        y: f64,
+        scale: f64,
+        /// Move with the mouse instead of looking at x, y.
+        #[serde(default)]
+        follow: bool,
+    },
     Blur { x: f64, y: f64, w: f64, h: f64 },
     Audio { media: Id, src_in: f64, volume: f32, fade_in: f64, fade_out: f64, duck: bool },
 }
@@ -143,9 +177,25 @@ pub struct Marker {
     pub name: String,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Default)]
+pub enum Back {
+    #[default]
+    Preset,
+    Color,
+    Picture,
+    /// The recording itself, enlarged and out of focus.
+    Screen,
+}
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Look {
+    pub kind: Back,
+    /// For `Back::Color`: a gradient between the two, or plain when they are equal.
+    pub colors: [[u8; 3]; 2],
+    pub picture: Option<PathBuf>,
+    /// Softens the picture, 0 to 1.
+    pub blur: f64,
+    pub shadow: f64,
     /// Index into `BACKDROPS`.
     pub backdrop: usize,
     pub padding: f64,
@@ -153,7 +203,7 @@ pub struct Look {
 }
 impl Default for Look {
     fn default() -> Self {
-        Look { backdrop: 0, padding: 0.0, radius: 0.0 }
+        Look { kind: Back::Preset, colors: [[40, 44, 60], [90, 70, 140]], picture: None, blur: 0.0, shadow: 0.0, backdrop: 0, padding: 0.0, radius: 0.0 }
     }
 }
 /// Diagonal gradients, from top left to bottom right.
@@ -167,6 +217,38 @@ pub const BACKDROPS: [(&str, [u8; 3], [u8; 3]); 8] = [
     ("Violet", [91, 33, 182], [219, 39, 119]),
     ("Sand", [254, 243, 199], [251, 191, 136]),
 ];
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Default)]
+pub enum Click {
+    None,
+    #[default]
+    Ring,
+    Ripple,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Default)]
+pub enum Highlight {
+    #[default]
+    None,
+    Glow,
+    Spotlight,
+}
+/// How the recorded pointer is drawn.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Pointer {
+    pub show: bool,
+    pub size: f64,
+    pub smooth: f64,
+    pub click: Click,
+    pub highlight: Highlight,
+    pub color: [u8; 3],
+    pub hide_idle: bool,
+}
+impl Default for Pointer {
+    fn default() -> Self {
+        Pointer { show: true, size: 1.5, smooth: 0.5, click: Click::Ring, highlight: Highlight::None, color: [255, 196, 0], hide_idle: false }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -192,6 +274,7 @@ pub struct Project {
     pub fps: u32,
     pub look: Look,
     pub mix: Mix,
+    pub pointer: Pointer,
     pub media: Vec<Media>,
     pub clips: Vec<Clip>,
     pub overlays: Vec<Overlay>,
@@ -346,6 +429,42 @@ impl Project {
         m.iter().map(|m| format!("{} {}\n", clock(m.t.floor()), m.name)).collect()
     }
 
+    /// Timeline moments of the recorded clicks in clips `range`.
+    fn clicks(&self, range: std::ops::Range<usize>) -> Vec<f64> {
+        let mut v = vec![];
+        for (i, (start, c)) in self.starts().enumerate() {
+            let Some(m) = self.media(c.media).and_then(|m| m.mouse.as_ref()).and_then(|f| crate::mouse::get(f)).filter(|_| range.contains(&i)) else { continue };
+            let seen = |p: [f32; 2]| p.iter().all(|v| (0.0..=1.0).contains(v));
+            v.extend(m.clicks.iter().filter(|k| k.0 >= c.src_in && k.0 < c.src_out && seen(k.1)).map(|k| start + (k.0 - c.src_in) / c.speed));
+        }
+        v
+    }
+    /// Adds a zoom around every group of clicks, in place of the mouse-following zooms already there.
+    /// Returns how many were added.
+    pub fn zoom_on_clicks(&mut self, range: std::ops::Range<usize>, scale: f64) -> usize {
+        let mut spans: Vec<(f64, f64)> = vec![];
+        let end = self.main_len();
+        for t in self.clicks(range.clone()) {
+            let (a, b) = ((t - 0.8).max(0.0), (t + 2.0).min(end));
+            match spans.last_mut() {
+                // A short look back at the whole screen would only be restless.
+                Some(s) if a < s.1 + 1.2 => s.1 = b,
+                _ => spans.push((a, b)),
+            }
+        }
+        if spans.is_empty() {
+            return 0;
+        }
+        let from = self.clip_start(range.start);
+        let to = if range.end < self.clips.len() { self.clip_start(range.end) } else { end };
+        self.overlays.retain(|o| !matches!(o.kind, Kind::Zoom { follow: true, .. }) || o.start >= to || o.end() <= from);
+        for &(a, b) in &spans {
+            let id = self.id();
+            self.overlays.push(Overlay { id, start: a, dur: (b - a).max(0.5), kind: Kind::Zoom { x: 0.5, y: 0.5, scale, follow: true } });
+        }
+        spans.len()
+    }
+
     /// Adds a finished recording folder.
     pub fn add_recording(&mut self, dir: &Path, m: &Manifest) -> Id {
         let id = self.id();
@@ -358,6 +477,7 @@ impl Project {
             video: Some(dir.join("screen.mkv")),
             size: (m.width, m.height),
             camera: f("camera.mkv", m.camera.is_some()),
+            mouse: f("mouse.txt", m.mouse),
             mic: f("mic.wav", m.mic),
             mic_clean: None,
             system: f("system.wav", m.system),
@@ -367,7 +487,7 @@ impl Project {
     /// Imports any video, picture or sound file. Sound is unpacked into `cache` once.
     pub fn import(&mut self, path: &Path, cache: &Path, progress: &mut dyn FnMut(f64) -> bool) -> Res<Id> {
         let i = media::probe(path)?;
-        let mut m = Media { id: 0, name: path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), duration: i.duration, still: i.is_still, video: None, size: (i.width, i.height), camera: None, mic: None, mic_clean: None, system: None };
+        let mut m = Media { id: 0, name: path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), duration: i.duration, still: i.is_still, video: None, size: (i.width, i.height), camera: None, mouse: None, mic: None, mic_clean: None, system: None };
         if i.width > 0 {
             m.video = Some(path.to_path_buf());
         }
@@ -400,9 +520,12 @@ impl Project {
 
     fn paths(&mut self, mut f: impl FnMut(&mut PathBuf)) {
         for m in &mut self.media {
-            for p in [&mut m.video, &mut m.camera, &mut m.mic, &mut m.mic_clean, &mut m.system].into_iter().flatten() {
+            for p in [&mut m.video, &mut m.camera, &mut m.mouse, &mut m.mic, &mut m.mic_clean, &mut m.system].into_iter().flatten() {
                 f(p);
             }
+        }
+        if let Some(p) = &mut self.look.picture {
+            f(p);
         }
         for o in &mut self.overlays {
             if let Kind::Image { path, .. } = &mut o.kind {
@@ -450,14 +573,14 @@ mod tests {
     use super::*;
     fn demo() -> Project {
         let mut p = Project::new("t");
-        p.media.push(Media { id: 1, name: "a".into(), duration: 10.0, still: false, video: Some("a.mkv".into()), size: (1920, 1080), camera: None, mic: None, mic_clean: None, system: None });
+        p.media.push(Media { id: 1, name: "a".into(), duration: 10.0, still: false, video: Some("a.mkv".into()), size: (1920, 1080), mouse: None, camera: None, mic: None, mic_clean: None, system: None });
         p.next_id = 1;
         p.add_clip(1, 0);
         p
     }
     fn zoom(p: &mut Project, start: f64, dur: f64) {
         let id = p.id();
-        p.overlays.push(Overlay { id, start, dur, kind: Kind::Zoom { x: 0.5, y: 0.5, scale: 2.0 } });
+        p.overlays.push(Overlay { id, start, dur, kind: Kind::Zoom { x: 0.5, y: 0.5, scale: 2.0, follow: false } });
     }
     #[test]
     fn split_and_ripple() {

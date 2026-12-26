@@ -10,13 +10,32 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::time::Instant;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     pub path: PathBuf,
     pub size: (usize, usize),
     pub fps: u32,
+    /// 0 to 100.
     pub quality: u8,
+    /// 0 fast, 1 normal, 2 careful: slower, with more detail kept for the same size.
+    pub effort: u8,
+    /// Largest allowed file, in megabytes.
+    pub limit: Option<f64>,
     pub codec: Codec,
+}
+impl Settings {
+    fn crf(&self) -> u32 {
+        32 - (self.quality.min(100) as u32 * 16 + 50) / 100
+    }
+}
+const AUDIO: u32 = 320_000;
+/// Exports are always MP4, whatever name was typed.
+pub fn mp4(p: &Path) -> PathBuf {
+    if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("mp4")) {
+        return p.to_path_buf();
+    }
+    let known = p.extension().is_some_and(|e| ["mov", "mkv", "avi", "webm", "m4v", "wmv"].contains(&e.to_string_lossy().to_lowercase().as_str()));
+    if known { p.with_extension("mp4") } else { PathBuf::from(format!("{}.mp4", p.display())) }
 }
 #[derive(Default)]
 pub struct Progress {
@@ -37,21 +56,75 @@ pub fn run(p: &Project, s: &Settings, prog: &Arc<Progress>) -> Res<f64> {
         std::fs::create_dir_all(d).map_err(|e| format!("cannot write there: {e}"))?;
     }
     // Written next to the target and renamed at the end, so a half export never replaces a good one.
-    let ext = s.path.extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or("mp4".into());
-    let part = s.path.with_extension(format!("part.{ext}"));
-    let r = encode(p, s, prog, total, &part);
+    let path = mp4(&s.path);
+    let part = path.with_extension("part.mp4");
+    let r = match s.limit {
+        None => encode(p, s, prog, total, &part, None),
+        Some(mb) => within(p, s, prog, total, &part, mb, len),
+    };
     if r.is_err() || prog.cancel.load(Relaxed) {
         let _ = std::fs::remove_file(&part);
         r?;
         return Err("cancelled".into());
     }
-    std::fs::rename(&part, &s.path).map_err(|e| format!("cannot write {}: {e}", s.path.display()))?;
+    std::fs::rename(&part, &path).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
     Ok(clock.elapsed().as_secs_f64())
 }
 
-fn encode(p: &Project, s: &Settings, prog: &Arc<Progress>, total: u64, part: &Path) -> Res<()> {
+/// Encodes to fit a file size. Rate control is only roughly right, so an oversized result is redone smaller.
+fn within(p: &Project, s: &Settings, prog: &Arc<Progress>, total: u64, part: &Path, mb: f64, len: f64) -> Res<()> {
+    let room = mb * 8e6 * 0.98;
+    // Sound first, but never more than a fifth of a tight budget.
+    let audio = (room / len * 0.2).clamp(64_000.0, 192_000.0);
+    let least = s.size.0 as f64 * s.size.1 as f64 * s.fps as f64 * 0.004;
+    let mut video = room / len - audio;
+    if video < least {
+        return Err(format!("{mb:.0} MB is too small for this length. Use at least {:.0} MB, or a smaller picture size", ((least + audio) * len / 8e6 / 0.98).ceil()));
+    }
+    for _ in 0..4 {
+        prog.done.store(0, Relaxed);
+        encode(p, s, prog, total, part, Some((video as u64, audio as u32)))?;
+        let got = std::fs::metadata(part).map(|m| m.len() as f64 / 1e6).unwrap_or(0.0);
+        if got <= mb || prog.cancel.load(Relaxed) {
+            return Ok(());
+        }
+        video *= mb / got * 0.96;
+    }
+    Err(format!("could not get the video under {mb:.0} MB. Try a smaller picture size"))
+}
+
+/// Guesses the file size in megabytes by encoding a few short samples.
+pub fn estimate(p: &Project, s: &Settings, cancel: &AtomicBool) -> Res<f64> {
+    let len = p.main_len();
+    let tmp = std::env::temp_dir().join(format!("zipreel-size-{}-{:?}.mp4", std::process::id(), std::thread::current().id()));
+    let r = (|| {
+        let mut enc = Encoder::open(&tmp, &EncOpts { w: s.size.0, h: s.size.1, fps: s.fps, realtime: false, crf: s.crf(), effort: s.effort, bitrate: None, audio: None, codec: &s.codec })?;
+        let mut r = Renderer::new(true);
+        // Whole keyframe intervals, spread over the video.
+        let (part, n) = (2.0, if len > 8.0 { 3 } else { 1 });
+        let each = if n == 1 { len.min(8.0) } else { part };
+        let mut k = 0;
+        for i in 0..n {
+            let from = if n == 1 { 0.0 } else { (len - each) * (i as f64 + 0.5) / n as f64 };
+            for f in 0..(each * s.fps as f64) as u64 {
+                if cancel.load(Relaxed) {
+                    return Err("cancelled".to_string());
+                }
+                enc.video(&r.frame(p, from + f as f64 / s.fps as f64, s.size.0, s.size.1), k)?;
+                k += 1;
+            }
+        }
+        enc.finish()?;
+        let bytes = std::fs::metadata(&tmp).map_err(|e| e.to_string())?.len() as f64;
+        Ok((bytes * len * s.fps as f64 / k.max(1) as f64 + AUDIO as f64 / 8.0 * len) / 1e6)
+    })();
+    let _ = std::fs::remove_file(&tmp);
+    r
+}
+
+fn encode(p: &Project, s: &Settings, prog: &Arc<Progress>, total: u64, part: &Path, rate: Option<(u64, u32)>) -> Res<()> {
     let (w, h) = s.size;
-    let open = |c: &Codec| Encoder::open(part, &EncOpts { w, h, fps: s.fps, realtime: false, quality: s.quality, audio: true, codec: c });
+    let open = |c: &Codec| Encoder::open(part, &EncOpts { w, h, fps: s.fps, realtime: false, crf: s.crf(), effort: s.effort, bitrate: rate.map(|r| r.0), audio: Some(rate.map_or(AUDIO, |r| r.1)), codec: c });
     let mut enc = open(&s.codec).or_else(|e| if s.codec.is_gpu() { open(&Codec::cpu()) } else { Err(e) })?;
     let (tx, rx) = bounded::<Yuv>(8);
     std::thread::scope(|sc| {

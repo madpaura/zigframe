@@ -37,7 +37,10 @@ int zr_list_devices(const char *format, char *out, int outlen); // "V|A \t name 
 typedef struct ZrEncOpts {
     int width, height, fps;
     int realtime;           // 1: recording (ms timestamps, short GOP) ; 0: export
-    int quality;            // 0 fast, 1 balanced, 2 best
+    int crf;                // constant quality, lower is better (about 16 to 32)
+    int effort;             // 0 fast, 1 normal, 2 smallest file
+    int64_t bitrate;        // aim for this many bits per second instead, 0 = off
+    int audio_bitrate;
     int audio;              // add 48k stereo AAC track
     const char *codec;      // libx264, h264_nvenc, h264_vaapi, h264_amf, h264_mf
     const char *device;     // vaapi render node

@@ -1,5 +1,5 @@
 use super::*;
-use crate::render::zoom_at;
+use crate::render::{cam_rect, zoom_at};
 use crate::wave::PPS;
 use egui::{Color32, Pos2, Rect, RichText, Sense, Slider, Stroke, StrokeKind, TextureOptions, Ui, pos2, vec2};
 
@@ -235,6 +235,7 @@ impl App {
             ui.separator();
             b(ui, len > 0.0, "+ Text", "Title, name tag or caption", "text");
             b(ui, len > 0.0, "+ Zoom", "Zoom in on part of the screen", "zoom");
+            b(ui, len > 0.0, "Mouse", "Follow the mouse, zoom on clicks, pointer size and effects", "mouse");
             b(ui, len > 0.0, "+ Blur", "Hide something private", "blur");
             b(ui, len > 0.0, "+ Chapter", "Mark a YouTube chapter here (M)", "mark");
             b(ui, true, "+ Media", "Add video, music or a logo", "media");
@@ -264,9 +265,15 @@ impl App {
                 }
             }
             "text" => self.add_overlay(4.0, Kind::Text { text: "Your title".into(), style: TextStyle::Title, x: 0.5, y: 0.5, size: 0.1, color: [255; 3], backing: false }),
-            "zoom" => self.add_overlay(4.0, Kind::Zoom { x: 0.5, y: 0.5, scale: 1.8 }),
+            "zoom" => self.add_overlay(4.0, Kind::Zoom { x: 0.5, y: 0.5, scale: 1.8, follow: false }),
             "blur" => self.add_overlay(4.0, Kind::Blur { x: 0.35, y: 0.4, w: 0.3, h: 0.12 }),
             "mark" => self.add_marker(),
+            "mouse" => {
+                if let Some(d) = &mut self.doc {
+                    (d.sel, d.pauses) = (Sel::None, None);
+                    d.mouse_panel = !d.mouse_panel;
+                }
+            }
             "media" => self.pick_files(),
             _ => {}
         }
@@ -311,7 +318,8 @@ impl App {
                         }
                         Kind::Image { x, y, w, .. } => boxed = Some((Rect::from_center_size(at(*x, *y), vec2(*w as f32 * pic.width(), *w as f32 * pic.width() * 0.6)), true)),
                         Kind::Blur { x, y, w, h } => boxed = Some((Rect::from_min_max(atz(*x, *y), atz(x + w, y + h)), true)),
-                        Kind::Zoom { x, y, scale } => {
+                        Kind::Zoom { follow: true, .. } => {}
+                        Kind::Zoom { x, y, scale, .. } => {
                             // Shown on the unzoomed picture while adjusting.
                             let (vx, vy) = ((x - 0.5 / scale).clamp(0.0, 1.0 - 1.0 / scale), (y - 0.5 / scale).clamp(0.0, 1.0 - 1.0 / scale));
                             boxed = Some((Rect::from_min_max(atz(vx, vy), atz(vx + 1.0 / scale, vy + 1.0 / scale)), false));
@@ -324,9 +332,8 @@ impl App {
                 if let Some((i, _)) = d.p.clip_at(now) {
                     let c = &d.p.clips[i];
                     if c.id == id && c.layout == Layout::ScreenCam && d.p.media(c.media).is_some_and(|m| m.camera.is_some()) {
-                        let h = c.cam_size as f32 * pic.height();
-                        let w = if c.cam_shape == Shape::Circle { h } else { h * 4.0 / 3.0 };
-                        boxed = Some((Rect::from_center_size(at(c.cam_pos.0, c.cam_pos.1), vec2(w, h)), true));
+                        let q = cam_rect(c, pic.width() as f64, pic.height() as f64, z.0);
+                        boxed = Some((Rect::from_min_size(pic.min + vec2(q.x as f32, q.y as f32), vec2(q.w as f32, q.h as f32)), true));
                     }
                 }
             }
@@ -410,9 +417,15 @@ impl App {
         if d.pauses.is_some() {
             return pauses_panel(ui, d);
         }
+        if d.sel != Sel::None {
+            d.mouse_panel = false;
+        }
+        if d.mouse_panel {
+            return mouse_panel(ui, d);
+        }
         let slider = |ui: &mut Ui, l: &str, v: &mut f64, r: std::ops::RangeInclusive<f64>, pct: bool| {
             ui.horizontal(|ui| {
-                ui.add_sized([74.0, 20.0], egui::Label::new(RichText::new(l).color(DIM)).halign(egui::Align::Min));
+                side_label(ui, l);
                 let s = Slider::new(v, r).trailing_fill(true);
                 ui.add(if pct { s.custom_formatter(|v, _| format!("{:.0}%", v * 100.0)).custom_parser(|s| s.trim_end_matches('%').trim().parse::<f64>().ok().map(|v| v / 100.0)) } else { s.max_decimals(2).suffix(" s") });
             });
@@ -422,6 +435,7 @@ impl App {
             slider(ui, l, &mut x, 0.0..=2.0, true);
             *v = x as f32;
         };
+        let mut pick_back = false;
         match d.sel {
             Sel::Clip(id) => {
                 let Some(i) = d.p.clips.iter().position(|c| c.id == id) else { return d.sel = Sel::None };
@@ -430,14 +444,80 @@ impl App {
                 ui.label(RichText::new("Clip").size(17.0).strong());
                 ui.add(egui::Label::new(RichText::new(&m.name).small().color(DIM)).truncate());
                 let old = d.p.clip_start(i) + d.p.clips[i].len();
+                let d_ratio = d.p.aspect.ratio();
                 let c = &mut d.p.clips[i];
                 if m.camera.is_some() {
                     heading(ui, "LAYOUT");
                     choice(ui, &mut c.layout, &[(Layout::ScreenCam, "Both"), (Layout::Split, "Side"), (Layout::Screen, "Screen"), (Layout::Camera, "Me")]);
                     if c.layout == Layout::ScreenCam {
                         choice(ui, &mut c.cam_shape, &[(Shape::Circle, "Circle"), (Shape::Rounded, "Rounded"), (Shape::Square, "Square")]);
+                        if c.cam_shape != Shape::Circle {
+                            let mut k = (c.cam.ratio * 100.0).round() as i64;
+                            choice(ui, &mut k, &[(178, "16:9"), (133, "4:3"), (100, "1:1"), (75, "3:4"), (56, "9:16")]);
+                            c.cam.ratio = match k {
+                                178 => 16.0 / 9.0,
+                                133 => 4.0 / 3.0,
+                                56 => 9.0 / 16.0,
+                                k => k as f64 / 100.0,
+                            };
+                        }
                         slider(ui, "Size", &mut c.cam_size, 0.08..=0.95, true);
-                        ui.label(RichText::new("Drag the camera on the picture to move it.").small().color(DIM));
+                        if c.cam_shape == Shape::Rounded {
+                            slider(ui, "Corners", &mut c.cam.round, 0.0..=0.5, true);
+                        }
+                        heading(ui, "CAMERA PLACE");
+                        ui.horizontal(|ui| {
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing = vec2(3.0, 3.0);
+                                let ratio = d_ratio;
+                                let (h, w) = (c.cam_size, if c.cam_shape == Shape::Circle { c.cam_size / ratio } else { c.cam_size * c.cam.ratio / ratio });
+                                // The same gap to the edge both ways.
+                                let gap = 0.035;
+                                let spot = |k: usize, size: f64, gap: f64| match k {
+                                    0 => (size / 2.0 + gap).min(0.5),
+                                    1 => 0.5,
+                                    _ => (1.0 - size / 2.0 - gap).max(0.5),
+                                };
+                                let (all, resp) = ui.allocate_exact_size(vec2(84.0, 56.0), Sense::click());
+                                for (row, col) in (0..9).map(|k| (k / 3, k % 3)) {
+                                    let to = (spot(col, w, gap / ratio.max(1.0)), spot(row, h, gap));
+                                    let on = (to.0 - c.cam_pos.0).abs() < 0.01 && (to.1 - c.cam_pos.1).abs() < 0.01;
+                                    let q = Rect::from_min_size(all.min + vec2(col as f32 * 28.5, row as f32 * 19.0), vec2(27.0, 17.5));
+                                    let over = resp.hover_pos().is_some_and(|p| q.contains(p));
+                                    ui.painter().rect_filled(q, 3.0, if on { ACCENT } else if over { LINE } else { RAISED });
+                                    if resp.clicked() && over {
+                                        c.cam_pos = to;
+                                    }
+                                }
+                            });
+                            ui.add_space(8.0);
+                            ui.vertical(|ui| {
+                                for (l, v) in [("X", &mut c.cam_pos.0), ("Y", &mut c.cam_pos.1)] {
+                                    ui.horizontal(|ui| {
+                                        ui.label(RichText::new(l).color(DIM));
+                                        let mut k = *v * 100.0;
+                                        if ui.add(egui::DragValue::new(&mut k).speed(0.2).range(0.0..=100.0).max_decimals(1).suffix("%")).changed() {
+                                            *v = k / 100.0;
+                                        }
+                                    });
+                                }
+                            });
+                        });
+                        ui.label(RichText::new("Or drag the camera on the picture.").small().color(DIM));
+                        heading(ui, "CAMERA STYLE");
+                        slider(ui, "Outline", &mut c.cam.border, 0.0..=0.08, true);
+                        if c.cam.border > 0.0 {
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new("Colour").color(DIM));
+                                ui.color_edit_button_srgb(&mut c.cam.border_color);
+                            });
+                        }
+                        slider(ui, "Shadow", &mut c.cam.shadow, 0.0..=1.0, true);
+                        ui.checkbox(&mut c.cam.shrink, "Smaller while zoomed in");
+                    }
+                    if c.layout != Layout::Screen {
+                        slider(ui, "Zoom", &mut c.cam.zoom, 1.0..=3.0, true);
+                        ui.checkbox(&mut c.cam.mirror, "Mirror the camera");
                     }
                 }
                 heading(ui, "PICTURE");
@@ -472,7 +552,7 @@ impl App {
                 if d.p.clips.len() > 1 && ui.button("Use this look on every clip").on_hover_text("Copies layout, camera and crop").clicked() {
                     let c = d.p.clips[i].clone();
                     for x in &mut d.p.clips {
-                        (x.layout, x.cam_shape, x.cam_size, x.cam_pos, x.fill, x.crop) = (c.layout, c.cam_shape, c.cam_size, c.cam_pos, c.fill, c.crop);
+                        (x.layout, x.cam_shape, x.cam_size, x.cam_pos, x.fill, x.crop, x.cam) = (c.layout, c.cam_shape, c.cam_size, c.cam_pos, c.fill, c.crop, c.cam.clone());
                     }
                 }
             }
@@ -512,10 +592,12 @@ impl App {
                         slider(ui, "Opacity", &mut x, 0.0..=1.0, true);
                         *opacity = x as f32;
                     }
-                    Kind::Zoom { scale, .. } => {
+                    Kind::Zoom { scale, follow, .. } => {
                         ui.label(RichText::new("Zoom").size(17.0).strong());
                         slider(ui, "Amount", scale, 1.1..=5.0, true);
-                        ui.label(RichText::new("Drag the frame on the picture to choose where to look.").small().color(DIM));
+                        choice(ui, follow, &[(false, "One place"), (true, "Follow mouse")]);
+                        let tip = if *follow { "The view glides after the mouse, and rests while the mouse stays near the middle." } else { "Drag the frame on the picture to choose where to look." };
+                        ui.label(RichText::new(tip).small().color(DIM));
                     }
                     Kind::Blur { .. } => {
                         ui.label(RichText::new("Blur").size(17.0).strong());
@@ -548,25 +630,50 @@ impl App {
                     ui.radio_value(&mut d.p.aspect, a, l);
                 }
                 heading(ui, "BACKGROUND");
-                ui.horizontal_wrapped(|ui| {
-                    for (i, (name, a, b)) in BACKDROPS.iter().enumerate() {
-                        let (r, resp) = ui.allocate_exact_size(vec2(23.0, 23.0), Sense::click());
-                        let c = |c: &[u8; 3]| Color32::from_rgb(c[0], c[1], c[2]);
-                        ui.painter().rect_filled(r, 6.0, c(a));
-                        ui.painter().rect_filled(Rect::from_min_max(r.center_top(), r.max), 6.0, c(b));
-                        if d.p.look.backdrop == i {
-                            ui.painter().rect_stroke(r, 6.0, Stroke::new(2.0, ACCENT), StrokeKind::Outside);
-                        }
-                        if resp.on_hover_text(*name).clicked() {
-                            d.p.look.backdrop = i;
-                            if d.p.look.padding == 0.0 && i > 0 {
-                                (d.p.look.padding, d.p.look.radius) = (0.05, 0.02);
+                let l = &mut d.p.look;
+                if choice(ui, &mut l.kind, &[(Back::Preset, "Ready"), (Back::Color, "Colour"), (Back::Picture, "Picture"), (Back::Screen, "Blurred")]) && l.padding == 0.0 {
+                    (l.padding, l.radius) = (0.05, 0.02);
+                }
+                match l.kind {
+                    Back::Preset => drop(ui.horizontal_wrapped(|ui| {
+                        for (i, (name, a, b)) in BACKDROPS.iter().enumerate() {
+                            let (r, resp) = ui.allocate_exact_size(vec2(23.0, 23.0), Sense::click());
+                            let c = |c: &[u8; 3]| Color32::from_rgb(c[0], c[1], c[2]);
+                            ui.painter().rect_filled(r, 6.0, c(a));
+                            ui.painter().rect_filled(Rect::from_min_max(r.center_top(), r.max), 6.0, c(b));
+                            if l.backdrop == i {
+                                ui.painter().rect_stroke(r, 6.0, Stroke::new(2.0, ACCENT), StrokeKind::Outside);
+                            }
+                            if resp.on_hover_text(*name).clicked() {
+                                l.backdrop = i;
+                                if l.padding == 0.0 && i > 0 {
+                                    (l.padding, l.radius) = (0.05, 0.02);
+                                }
                             }
                         }
+                    })),
+                    Back::Color => drop(ui.horizontal(|ui| {
+                        ui.label(RichText::new("From").color(DIM));
+                        ui.color_edit_button_srgb(&mut l.colors[0]);
+                        ui.label(RichText::new("to").color(DIM));
+                        ui.color_edit_button_srgb(&mut l.colors[1]);
+                        if ui.small_button("Plain").on_hover_text("Use the first colour everywhere").clicked() {
+                            l.colors[1] = l.colors[0];
+                        }
+                    })),
+                    Back::Picture => {
+                        ui.horizontal(|ui| {
+                            pick_back = ui.button("Choose picture").clicked();
+                            let n = l.picture.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or("None yet".into());
+                            ui.add(egui::Label::new(RichText::new(n).small().color(DIM)).truncate());
+                        });
+                        slider(ui, "Blur", &mut l.blur, 0.0..=1.0, true);
                     }
-                });
-                slider(ui, "Border", &mut d.p.look.padding, 0.0..=0.2, true);
-                slider(ui, "Corners", &mut d.p.look.radius, 0.0..=0.1, true);
+                    Back::Screen => slider(ui, "Blur", &mut l.blur, 0.0..=1.0, true),
+                }
+                slider(ui, "Border", &mut l.padding, 0.0..=0.2, true);
+                slider(ui, "Corners", &mut l.radius, 0.0..=0.1, true);
+                slider(ui, "Shadow", &mut l.shadow, 0.0..=1.0, true);
                 heading(ui, "SOUND MIX");
                 gain(ui, "Voice", &mut d.p.mix.mic);
                 gain(ui, "Computer", &mut d.p.mix.system);
@@ -595,6 +702,76 @@ impl App {
                 }
             }
         }
+        if pick_back {
+            self.job("Choosing a picture", |_| {
+                let f = rfd::FileDialog::new().add_filter("Pictures", &["png", "jpg", "jpeg", "webp", "bmp"]).pick_file();
+                Ok(Box::new(move |app: &mut App| {
+                    if let (Some(f), Some(d)) = (f, app.doc.as_mut()) {
+                        d.p.look.picture = Some(f);
+                    }
+                }))
+            });
+        }
+    }
+}
+
+fn mouse_panel(ui: &mut Ui, d: &mut Doc) {
+    ui.label(RichText::new("Mouse").size(17.0).strong());
+    let tracks: Vec<_> = d.p.clips.iter().filter_map(|c| d.p.media(c.media)?.mouse.as_ref()).filter_map(|f| crate::mouse::get(f)).collect();
+    if tracks.is_empty() {
+        ui.label(RichText::new("These clips have no recorded mouse path. Recordings made with this version of Zipreel have one.").color(DIM));
+        return;
+    }
+    let clicks = tracks.iter().any(|t| !t.clicks.is_empty());
+    heading(ui, "FOLLOW THE MOUSE");
+    ui.horizontal(|ui| {
+        let tip = if clicks { "Zooms in around every click and follows the mouse there" } else { "No clicks were recorded. Wayland desktops keep them private." };
+        if ui.add_enabled(clicks, egui::Button::new("Zoom on clicks")).on_hover_text(tip).on_disabled_hover_text(tip).clicked() {
+            d.p.zoom_on_clicks(0..d.p.clips.len(), 1.8);
+        }
+        if ui.button("Follow all the time").on_hover_text("One zoom over the whole video").clicked() {
+            d.p.overlays.retain(|o| !matches!(o.kind, Kind::Zoom { follow: true, .. }));
+            let (id, dur) = (d.p.id(), d.p.main_len());
+            d.p.overlays.push(Overlay { id, start: 0.0, dur, kind: Kind::Zoom { x: 0.5, y: 0.5, scale: 1.6, follow: true } });
+        }
+    });
+    let mut zooms: Vec<&mut f64> = d.p.overlays.iter_mut().filter_map(|o| if let Kind::Zoom { follow: true, scale, .. } = &mut o.kind { Some(scale) } else { None }).collect();
+    if let Some(first) = zooms.first().map(|z| **z) {
+        let mut z = first * 100.0;
+        ui.horizontal(|ui| {
+            side_label(ui, "Zoom");
+            if ui.add(Slider::new(&mut z, 110.0..=400.0).max_decimals(0).suffix("%").trailing_fill(true)).changed() {
+                zooms.iter_mut().for_each(|s| **s = z / 100.0);
+            }
+        });
+        ui.label(RichText::new("Each zoom is a purple bar on the timeline. Drag, trim or delete it there.").small().color(DIM));
+    }
+    let p = &mut d.p.pointer;
+    let pct = |ui: &mut Ui, l: &str, v: &mut f64, r: std::ops::RangeInclusive<f64>| {
+        let mut k = *v * 100.0;
+        ui.horizontal(|ui| {
+            side_label(ui, l);
+            if ui.add(Slider::new(&mut k, r).max_decimals(0).suffix("%").trailing_fill(true)).changed() {
+                *v = k / 100.0;
+            }
+        });
+    };
+    heading(ui, "POINTER");
+    ui.checkbox(&mut p.show, "Show the pointer");
+    if p.show {
+        pct(ui, "Size", &mut p.size, 50.0..=400.0);
+        ui.checkbox(&mut p.hide_idle, "Hide it while it rests");
+    }
+    pct(ui, "Smoothing", &mut p.smooth, 0.0..=100.0);
+    heading(ui, "CLICKS");
+    choice(ui, &mut p.click, &[(Click::None, "None"), (Click::Ring, "Ring"), (Click::Ripple, "Ripple")]);
+    heading(ui, "HIGHLIGHT");
+    choice(ui, &mut p.highlight, &[(Highlight::None, "None"), (Highlight::Glow, "Glow"), (Highlight::Spotlight, "Spotlight")]);
+    if p.click != Click::None || p.highlight == Highlight::Glow {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Colour").color(DIM));
+            ui.color_edit_button_srgb(&mut p.color);
+        });
     }
 }
 
@@ -636,4 +813,12 @@ fn pauses_panel(ui: &mut Ui, d: &mut Doc) {
         d.pauses = None;
         d.player.seek(d.player.time().min(d.p.main_len()));
     }
+}
+
+/// The name in front of a slider, always equally wide so the sliders line up.
+fn side_label(ui: &mut Ui, text: &str) {
+    ui.allocate_ui_with_layout(vec2(74.0, 20.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+        ui.set_min_width(74.0);
+        ui.label(RichText::new(text).color(DIM));
+    });
 }

@@ -1,7 +1,8 @@
-use super::{Area, Monitor, Pacer, Res, Screen, Shot, Targets, Window};
+use super::{Area, Cursor, Monitor, Pacer, Pointer, PointerReader, Res, Screen, Shape, Shot, Targets, Window};
+use std::sync::{Arc, Mutex};
 use std::os::fd::{AsRawFd, IntoRawFd, OwnedFd};
 use x11rb::connection::Connection;
-use x11rb::protocol::{randr::ConnectionExt as _, shm, shm::ConnectionExt as _, xfixes::ConnectionExt as _, xproto::{Atom, AtomEnum, ConnectionExt as _, ImageFormat, MapState}};
+use x11rb::protocol::{randr::ConnectionExt as _, shm, shm::ConnectionExt as _, xfixes::ConnectionExt as _, xproto::{Atom, AtomEnum, ConnectionExt as _, ImageFormat, KeyButMask, MapState}};
 use x11rb::rust_connection::RustConnection;
 
 pub fn is_wayland() -> bool {
@@ -64,7 +65,7 @@ struct X11 {
 }
 unsafe impl Send for X11 {}
 
-fn x11_open(want: Area, fps: u32, cursor: bool) -> Result<X11, Box<dyn std::error::Error>> {
+fn x11_open(want: Area, fps: u32, cursor: Cursor) -> Result<X11, Box<dyn std::error::Error>> {
     let (c, n) = x11rb::connect(None)?;
     let s = &c.setup().roots[n];
     let (root, depth) = (s.root, s.root_depth);
@@ -76,6 +77,7 @@ fn x11_open(want: Area, fps: u32, cursor: bool) -> Result<X11, Box<dyn std::erro
         return Err("the capture area is outside the screen".into());
     }
     c.shm_query_version()?.reply()?;
+    let cursor = cursor == Cursor::Drawn;
     if cursor {
         c.xfixes_query_version(5, 0)?.reply()?;
     }
@@ -123,7 +125,49 @@ impl X11 {
         Some(())
     }
 }
+/// A second connection, so reading the mouse never waits for a screen grab.
+fn x11_pointer(a: Area) -> Result<PointerReader, Box<dyn std::error::Error>> {
+    let (c, n) = x11rb::connect(None)?;
+    let root = c.setup().roots[n].root;
+    c.xfixes_query_version(5, 0)?.reply()?;
+    let (mut n, mut shape) = (0u32, Shape::Arrow);
+    Ok(Box::new(move || {
+        let p = c.query_pointer(root).ok()?.reply().ok()?;
+        if n % 4 == 0 {
+            if let Ok(k) = c.xfixes_get_cursor_image_and_name().ok()?.reply() {
+                shape = classify(&String::from_utf8_lossy(&k.name), k.width as usize, k.height as usize, k.xhot as usize, &k.cursor_image);
+            }
+        }
+        n = n.wrapping_add(1);
+        let down = u16::from(p.mask) & u16::from(KeyButMask::BUTTON1 | KeyButMask::BUTTON2 | KeyButMask::BUTTON3) != 0;
+        Some(Pointer { x: (p.root_x as i32 - a.x) as f64 / a.w as f64, y: (p.root_y as i32 - a.y) as f64 / a.h as f64, shape, down })
+    }))
+}
+/// Themes name their cursors; when one does not, its outline tells a text cursor from an arrow.
+fn classify(name: &str, w: usize, h: usize, xhot: usize, argb: &[u32]) -> Shape {
+    match name {
+        "xterm" | "text" | "ibeam" => return Shape::Text,
+        "hand" | "hand1" | "hand2" | "pointer" | "pointing_hand" => return Shape::Hand,
+        "" => {}
+        _ => return Shape::Arrow,
+    }
+    let ink = |x: usize, y: usize| argb.get(y * w + x).is_some_and(|p| p >> 24 > 100);
+    let xs: Vec<usize> = (0..w).filter(|&x| (0..h).any(|y| ink(x, y))).collect();
+    let tall = (0..h).filter(|&y| (0..w).any(|x| ink(x, y))).count();
+    let (Some(&a), Some(&b)) = (xs.first(), xs.last()) else { return Shape::Hidden };
+    let wide = b - a + 1;
+    if w * h <= 1 {
+        Shape::Hidden
+    } else if wide * 2 <= tall + 1 && xhot > a && xhot < b {
+        Shape::Text
+    } else {
+        Shape::Arrow
+    }
+}
 impl Screen for X11 {
+    fn pointer(&mut self) -> Option<PointerReader> {
+        x11_pointer(self.a).ok()
+    }
     fn next(&mut self, f: &mut dyn FnMut(Shot)) -> Res<bool> {
         self.pacer.wait();
         let (a, id) = (self.a, self.seg[self.cur].id);
@@ -162,6 +206,8 @@ unsafe extern "C" {
     fn zr_pw_open(fd: i32, node: u32, fps: i32) -> *mut RawPw;
     fn zr_pw_acquire(p: *mut RawPw, timeout: i32, data: *mut *const u8, w: *mut i32, h: *mut i32, rgb: *mut i32) -> i32;
     fn zr_pw_release(p: *mut RawPw);
+    /// 0 when no pointer data ever came, 1 visible, 2 hidden. Position in fractions of the picture.
+    fn zr_pw_pointer(p: *mut RawPw, x: *mut f64, y: *mut f64, text: *mut i32) -> i32;
     fn zr_pw_close(p: *mut RawPw);
 }
 struct Portal {
@@ -169,10 +215,29 @@ struct Portal {
     fps: u32,
     last: std::time::Instant,
     got: bool,
+    side: bool,
+    pointer: Arc<Mutex<Option<Pointer>>>,
     _alive: tokio::sync::oneshot::Sender<()>,
 }
 unsafe impl Send for Portal {}
+impl Portal {
+    fn read_pointer(&self) {
+        if self.side {
+            let (mut x, mut y, mut text) = (0.0, 0.0, 0);
+            let k = unsafe { zr_pw_pointer(self.pw, &mut x, &mut y, &mut text) };
+            if k > 0 {
+                let shape = if k == 2 { Shape::Hidden } else if text != 0 { Shape::Text } else { Shape::Arrow };
+                *self.pointer.lock().unwrap() = Some(Pointer { x, y, shape, down: false });
+            }
+        }
+    }
+}
 impl Screen for Portal {
+    /// Wayland tells where the pointer is, but keeps clicks private.
+    fn pointer(&mut self) -> Option<PointerReader> {
+        let p = self.pointer.clone();
+        self.side.then(|| Box::new(move || *p.lock().unwrap()) as PointerReader)
+    }
     fn next(&mut self, f: &mut dyn FnMut(Shot)) -> Res<bool> {
         // Compositors may deliver faster than asked for (a 144 Hz panel): hold to the chosen rate.
         let step = std::time::Duration::from_secs_f64(0.9 / self.fps as f64);
@@ -180,13 +245,18 @@ impl Screen for Portal {
             std::thread::sleep(d);
         }
         let (mut p, mut w, mut h, mut rgb) = (std::ptr::null(), 0, 0, 0);
-        match unsafe { zr_pw_acquire(self.pw, 200, &mut p, &mut w, &mut h, &mut rgb) } {
+        let r = unsafe { zr_pw_acquire(self.pw, 200, &mut p, &mut w, &mut h, &mut rgb) };
+        if r != 1 {
+            self.read_pointer();
+        }
+        match r {
             1 => {
                 self.last = std::time::Instant::now();
                 self.got = true;
                 let (w, h) = (w as usize, h as usize);
                 f(Shot { w, h, data: unsafe { std::slice::from_raw_parts(p, w * h * 4) }, stride: w * 4, rgb: rgb != 0 });
                 unsafe { zr_pw_release(self.pw) };
+                self.read_pointer();
                 Ok(true)
             }
             0 if !self.got && self.last.elapsed().as_secs() > 8 => Err("the desktop did not send any picture".into()),
@@ -201,9 +271,9 @@ impl Drop for Portal {
     }
 }
 
-fn portal_open(fps: u32, cursor: bool, token: Option<String>, save: &mut dyn FnMut(String)) -> Res<Portal> {
+fn portal_open(fps: u32, cursor: Cursor, token: Option<String>, save: &mut dyn FnMut(String)) -> Res<Portal> {
     use ashpd::desktop::{PersistMode, screencast::*};
-    let (tx, rx) = std::sync::mpsc::channel::<Res<(OwnedFd, u32, Option<String>)>>();
+    let (tx, rx) = std::sync::mpsc::channel::<Res<(OwnedFd, u32, Option<String>, bool)>>();
     let (alive, dead) = tokio::sync::oneshot::channel::<()>();
     // The portal session lives as long as this thread; dropping `alive` ends it.
     std::thread::spawn(move || {
@@ -213,7 +283,8 @@ fn portal_open(fps: u32, cursor: bool, token: Option<String>, save: &mut dyn FnM
                 let p = Screencast::new().await?;
                 let s = p.create_session(Default::default()).await?;
                 let modes = p.available_cursor_modes().await.unwrap_or(CursorMode::EMBEDDED);
-                let mode = if cursor && modes.contains(CursorMode::EMBEDDED) { CursorMode::EMBEDDED } else { CursorMode::HIDDEN };
+                let side = cursor == Cursor::Separate && modes.contains(CursorMode::METADATA);
+                let mode = if side { CursorMode::METADATA } else if modes.contains(CursorMode::EMBEDDED) { CursorMode::EMBEDDED } else { CursorMode::HIDDEN };
                 let mut o = SelectSourcesOptions::default().set_cursor_mode(mode).set_sources(SourceType::MONITOR | SourceType::WINDOW).set_persist_mode(PersistMode::ExplicitlyRevoked);
                 if let Some(t) = &token {
                     o = o.set_restore_token(t.as_str());
@@ -222,11 +293,11 @@ fn portal_open(fps: u32, cursor: bool, token: Option<String>, save: &mut dyn FnM
                 let r = p.start(&s, None, Default::default()).await?.response()?;
                 let node = r.streams().first().map(|s| s.pipe_wire_node_id()).ok_or(ashpd::Error::NoResponse)?;
                 let fd = p.open_pipe_wire_remote(&s, Default::default()).await?;
-                Ok::<_, ashpd::Error>((fd, node, r.restore_token().map(String::from), s))
+                Ok::<_, ashpd::Error>((fd, node, r.restore_token().map(String::from), s, side))
             };
             match go.await {
-                Ok((fd, node, tok, s)) => {
-                    let _ = tx.send(Ok((fd, node, tok)));
+                Ok((fd, node, tok, s, side)) => {
+                    let _ = tx.send(Ok((fd, node, tok, side)));
                     let _ = dead.await;
                     let _ = s.close().await;
                 }
@@ -235,7 +306,7 @@ fn portal_open(fps: u32, cursor: bool, token: Option<String>, save: &mut dyn FnM
             }
         });
     });
-    let (fd, node, tok) = rx.recv().map_err(|_| "screen sharing failed".to_string())??;
+    let (fd, node, tok, side) = rx.recv().map_err(|_| "screen sharing failed".to_string())??;
     if let Some(t) = tok {
         save(t);
     }
@@ -244,11 +315,11 @@ fn portal_open(fps: u32, cursor: bool, token: Option<String>, save: &mut dyn FnM
     if pw.is_null() {
         return Err("could not connect to PipeWire".into());
     }
-    Ok(Portal { pw, fps, last: std::time::Instant::now(), got: false, _alive: alive })
+    Ok(Portal { pw, fps, last: std::time::Instant::now(), got: false, side, pointer: Default::default(), _alive: alive })
 }
 
 /// `area` is ignored on Wayland, where the desktop asks what to share.
-pub fn open(area: Area, _monitors: &[Monitor], fps: u32, cursor: bool, token: Option<String>, save: &mut dyn FnMut(String)) -> Res<Box<dyn Screen>> {
+pub fn open(area: Area, _monitors: &[Monitor], fps: u32, cursor: Cursor, token: Option<String>, save: &mut dyn FnMut(String)) -> Res<Box<dyn Screen>> {
     if is_wayland() {
         return Ok(Box::new(portal_open(fps, cursor, token, save)?));
     }

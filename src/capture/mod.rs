@@ -64,7 +64,37 @@ pub struct Shot<'a> {
     pub rgb: bool,
 }
 
+/// What to do with the mouse pointer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Cursor {
+    /// Part of the picture.
+    Drawn,
+    /// Left out of the picture and reported on the side, so it can be styled later.
+    Separate,
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Shape {
+    Arrow,
+    Text,
+    Hand,
+    Hidden,
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pointer {
+    /// Fractions of the captured picture; outside 0..1 when the mouse is elsewhere.
+    pub x: f64,
+    pub y: f64,
+    pub shape: Shape,
+    pub down: bool,
+}
+/// Reads the pointer from its own thread.
+pub type PointerReader = Box<dyn FnMut() -> Option<Pointer> + Send>;
+
 pub trait Screen: Send {
+    /// Only for `Cursor::Separate`. None when the pointer had to be drawn into the picture after all.
+    fn pointer(&mut self) -> Option<PointerReader> {
+        None
+    }
     /// Blocks for at most ~1/fps. Returns false when nothing changed.
     fn next(&mut self, f: &mut dyn FnMut(Shot)) -> Res<bool>;
 }

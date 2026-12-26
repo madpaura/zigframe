@@ -83,11 +83,12 @@ struct Doc {
     tl: timeline::View,
     drag: Option<edit_view::StageDrag>,
     pauses: Option<edit_view::Pauses>,
+    mouse_panel: bool,
 }
 impl Doc {
     fn new(p: Project, file: PathBuf, ctx: &Context) -> Doc {
         let player = Player::new(Arc::new(p.clone()), ctx.clone());
-        Doc { committed: p.clone(), sent: p.clone(), file, undo: vec![], redo: vec![], quiet_since: Instant::now(), sel: Sel::None, player, tex: None, tl: Default::default(), drag: None, pauses: None, p }
+        Doc { committed: p.clone(), sent: p.clone(), file, undo: vec![], redo: vec![], quiet_since: Instant::now(), sel: Sel::None, player, tex: None, tl: Default::default(), drag: None, pauses: None, mouse_panel: false, p }
     }
     /// Imported sound and other working files of this project.
     fn cache(&self) -> PathBuf {
@@ -375,7 +376,7 @@ impl App {
         self.job("Discarding", move |_| {
             let dir = a.rec.dir.clone();
             let _ = a.rec.stop(a.mic.as_deref(), a.system.as_deref(), a.camera.as_deref(), None);
-            for f in ["screen.mkv", "camera.mkv", "mic.wav", "system.wav", "recording.json"] {
+            for f in ["screen.mkv", "camera.mkv", "mic.wav", "system.wav", "mouse.txt", "recording.json"] {
                 let _ = std::fs::remove_file(dir.join(f));
             }
             let _ = std::fs::remove_dir(&dir);
@@ -392,6 +393,7 @@ impl App {
             let name = dir.file_name().unwrap_or_default().to_string_lossy().into_owned();
             let mut p = Project::new(&name);
             p.fps = m.fps;
+            p.pointer.show = m.show_mouse;
             self.doc = Some(Doc::new(p, dir.join("project.zipreel"), &self.ctx));
         }
         let d = self.doc.as_mut().unwrap();
@@ -400,6 +402,9 @@ impl App {
         let c = d.p.add_clip(id, end);
         if let Some(g) = m.good_until.filter(|g| *g < m.duration) {
             d.p.clips.last_mut().unwrap().src_out = g;
+        }
+        if self.set.auto_zoom {
+            d.p.zoom_on_clicks(end..end + 1, 1.8);
         }
         d.sel = Sel::Clip(c);
         let at = d.p.clip_start(end);

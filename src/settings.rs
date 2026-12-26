@@ -28,7 +28,11 @@ pub struct Settings {
     pub remember_share: bool,
     pub portal_token: Option<String>,
     pub export_height: usize,
-    pub export_quality: u8,
+    /// 0 to 100. The old name held 0 to 2, so it is not read any more.
+    pub export_level: u8,
+    pub export_effort: u8,
+    /// Zoom in on clicks as soon as a recording is finished.
+    pub auto_zoom: bool,
     pub recent: Vec<PathBuf>,
 }
 impl Default for Settings {
@@ -51,7 +55,9 @@ impl Default for Settings {
             remember_share: true,
             portal_token: None,
             export_height: 1080,
-            export_quality: 1,
+            export_level: 80,
+            export_effort: 1,
+            auto_zoom: false,
             recent: vec![],
         }
     }

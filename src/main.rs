@@ -6,6 +6,8 @@ mod capture;
 mod export;
 mod media;
 mod mixer;
+mod mouse;
+mod paint;
 mod player;
 mod project;
 mod record;

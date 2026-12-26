@@ -31,7 +31,10 @@ struct ZrEncOpts {
     height: c_int,
     fps: c_int,
     realtime: c_int,
-    quality: c_int,
+    crf: c_int,
+    effort: c_int,
+    bitrate: i64,
+    audio_bitrate: c_int,
     audio: c_int,
     codec: *const c_char,
     device: *const c_char,
@@ -278,8 +281,11 @@ pub struct EncOpts<'a> {
     pub h: usize,
     pub fps: u32,
     pub realtime: bool,
-    pub quality: u8,
-    pub audio: bool,
+    pub crf: u32,
+    pub effort: u8,
+    /// Bits per second to aim for in place of a constant quality.
+    pub bitrate: Option<u64>,
+    pub audio: Option<u32>,
     pub codec: &'a Codec,
 }
 pub struct Encoder(*mut RawEnc);
@@ -288,7 +294,7 @@ impl Encoder {
     pub fn open(path: &Path, o: &EncOpts) -> Res<Self> {
         init();
         let (c, d, mut e) = (cs(o.codec.name), cs(&o.codec.device), ErrBuf::new());
-        let r = ZrEncOpts { width: o.w as c_int, height: o.h as c_int, fps: o.fps as c_int, realtime: o.realtime as c_int, quality: o.quality as c_int, audio: o.audio as c_int, codec: c.as_ptr(), device: d.as_ptr() };
+        let r = ZrEncOpts { width: o.w as c_int, height: o.h as c_int, fps: o.fps as c_int, realtime: o.realtime as c_int, crf: o.crf as c_int, effort: o.effort as c_int, bitrate: o.bitrate.unwrap_or(0) as i64, audio_bitrate: o.audio.unwrap_or(0) as c_int, audio: o.audio.is_some() as c_int, codec: c.as_ptr(), device: d.as_ptr() };
         let p = unsafe { zr_enc_open(cpath(path).as_ptr(), &r, e.0.as_mut_ptr(), 256) };
         if p.is_null() { Err(e.msg()) } else { Ok(Encoder(p)) }
     }
@@ -355,7 +361,7 @@ pub fn check_encoder(c: &Codec) -> bool {
     let path = std::env::temp_dir().join(format!("zipreel-check-{}-{}.mkv", std::process::id(), c.name));
     let ok = (|| -> Res<bool> {
         let (w, h) = (1280, 720);
-        let mut e = Encoder::open(&path, &EncOpts { w, h, fps: 30, realtime: true, quality: 1, audio: false, codec: c })?;
+        let mut e = Encoder::open(&path, &EncOpts { w, h, fps: 30, realtime: true, crf: 17, effort: 0, bitrate: None, audio: None, codec: c })?;
         let mut f = Yuv::new(w, h);
         for y in 0..h {
             for x in 0..w {

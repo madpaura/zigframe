@@ -17,6 +17,8 @@ pub fn run(args: &[String]) -> Option<i32> {
         "record" => record(&args[1..]),
         "new" => new(&args[1..]),
         "export" => export(&args[1..]),
+        "zoom-clicks" => zoom_clicks(&args[1..]),
+        "bench-render" => bench_render(&args[1..]),
         "bench-play" => bench_play(&args[1..]),
         "still" => still(&args[1..]),
         #[cfg(target_os = "linux")]
@@ -28,7 +30,7 @@ pub fn run(args: &[String]) -> Option<i32> {
             Ok(())
         }
         "--help" | "-h" | "help" => {
-            println!("zipreel [project or video]        open the app\nzipreel toggle | pause            start/stop or pause the running app (bind these to a desktop shortcut)\nzipreel install                   add Zipreel to your app menu (Linux)\nzipreel devices                   list screens, cameras, microphones and encoders\nzipreel record --seconds N [--out DIR] [--fps 30|60] [--region X,Y,W,H] [--mic] [--system] [--camera] [--cpu]\nzipreel new PROJECT FILE|RECORDING...   start a project from files\nzipreel export PROJECT OUT.mp4 [--height 1080] [--fps N] [--quality 0-2] [--cpu]\nzipreel still PROJECT SECONDS OUT.png");
+            println!("zipreel [project or video]        open the app\nzipreel toggle | pause            start/stop or pause the running app (bind these to a desktop shortcut)\nzipreel install                   add Zipreel to your app menu (Linux)\nzipreel devices                   list screens, cameras, microphones and encoders\nzipreel record --seconds N [--out DIR] [--fps 30|60] [--region X,Y,W,H] [--mic] [--system] [--camera] [--cpu]\nzipreel new PROJECT FILE|RECORDING...   start a project from files\nzipreel export PROJECT OUT.mp4 [--height 1080] [--fps N] [--quality 0-100] [--effort 0-2] [--max-mb N] [--cpu]\nzipreel zoom-clicks PROJECT [SCALE]     zoom in wherever the mouse was clicked\nzipreel still PROJECT SECONDS OUT.png");
             Ok(())
         }
         _ => return None,
@@ -177,9 +179,35 @@ fn export(args: &[String]) -> media::Res<()> {
     let p = Project::load(PathBuf::from(file).as_path())?;
     let num = |n: &str, d: usize| opt(args, n).and_then(|s| s.parse().ok()).unwrap_or(d);
     let codec = if has(args, "--cpu") { media::Codec::cpu() } else { media::working_gpu_encoders().into_iter().next().unwrap_or(media::Codec::cpu()) };
-    let s = export::Settings { path: out.into(), size: p.aspect.size(num("--height", 1080)), fps: num("--fps", p.fps as usize) as u32, quality: num("--quality", 1) as u8, codec };
+    let s = export::Settings { path: out.into(), size: p.aspect.size(num("--height", 1080)), fps: num("--fps", p.fps as usize) as u32, quality: num("--quality", 80).min(100) as u8, effort: num("--effort", 1).min(2) as u8, limit: opt(args, "--max-mb").and_then(|s| s.parse().ok()), codec };
     let t = export::run(&p, &s, &Default::default())?;
     println!("{:.1} s of video in {t:.1} s ({:.1}x) with {}", p.main_len(), p.main_len() / t, s.codec.label);
+    Ok(())
+}
+
+fn zoom_clicks(args: &[String]) -> media::Res<()> {
+    let file = PathBuf::from(args.first().ok_or("usage: zipreel zoom-clicks PROJECT [SCALE]")?);
+    let mut p = Project::load(&file)?;
+    let n = p.zoom_on_clicks(0..p.clips.len(), args.get(1).and_then(|s| s.parse().ok()).unwrap_or(1.8));
+    println!("{n} zooms added");
+    p.save(&file)
+}
+
+/// Time to draw frames, without encoding them.
+fn bench_render(args: &[String]) -> media::Res<()> {
+    let p = Project::load(PathBuf::from(args.first().ok_or("project?")?).as_path())?;
+    let (w, h) = p.aspect.size(args.get(1).and_then(|s| s.parse().ok()).unwrap_or(1080));
+    let mut r = crate::render::Renderer::new(true);
+    let n = (p.main_len() * p.fps as f64) as usize;
+    let mut v: Vec<f64> = (0..n)
+        .map(|i| {
+            let t = std::time::Instant::now();
+            std::hint::black_box(r.frame(&p, i as f64 / p.fps as f64, w, h));
+            t.elapsed().as_secs_f64() * 1000.0
+        })
+        .collect();
+    v.sort_by(f64::total_cmp);
+    println!("{n} frames at {w}x{h}: average {:.2} ms, middle {:.2} ms, slowest 1% {:.2} ms", v.iter().sum::<f64>() / n.max(1) as f64, v[n / 2], v[n * 99 / 100]);
     Ok(())
 }
 

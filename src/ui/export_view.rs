@@ -8,6 +8,22 @@ pub struct Dialog {
     cpu: bool,
     run: Option<(Arc<Progress>, Receiver<Res<f64>>, Instant)>,
     done: Option<Res<f64>>,
+    limit: bool,
+    max_mb: f64,
+    guess: Option<Guess>,
+}
+/// A size estimate being worked out for these settings.
+struct Guess {
+    of: Job_,
+    since: Instant,
+    cancel: Arc<std::sync::atomic::AtomicBool>,
+    rx: Option<Receiver<Res<f64>>>,
+    mb: Option<Res<f64>>,
+}
+impl Drop for Guess {
+    fn drop(&mut self) {
+        self.cancel.store(true, Relaxed);
+    }
 }
 
 impl App {
@@ -16,7 +32,7 @@ impl App {
         d.player.play(false);
         let safe: String = d.p.name.chars().map(|c| if "/\\:*?\"<>|".contains(c) || c.is_control() { '-' } else { c }).collect();
         let safe = if safe.trim().is_empty() { "Video".to_string() } else { safe.trim().to_string() };
-        self.export = Some(Dialog { path: self.set.folder.join(format!("{safe}.mp4")), fps: d.p.fps, cpu: false, run: None, done: None });
+        self.export = Some(Dialog { path: self.set.folder.join(format!("{safe}.mp4")), fps: d.p.fps, cpu: false, run: None, done: None, limit: false, max_mb: 100.0, guess: None });
     }
 
     pub(super) fn export_dialog(&mut self) {
@@ -75,7 +91,7 @@ impl App {
                 return;
             }
             heading(ui, "SIZE");
-            choice(ui, &mut self.set.export_height, &[(720, "720p"), (1080, "1080p"), (1440, "1440p"), (2160, "4K")]);
+            choice(ui, &mut self.set.export_height, &[(480, "480p"), (720, "720p"), (1080, "1080p"), (1440, "1440p"), (2160, "4K")]);
             let (w, h) = p.aspect.size(self.set.export_height);
             let src = p.clips.iter().filter_map(|c| p.media(c.media)).map(|m| m.size.0.min(m.size.1)).max().unwrap_or(0) as usize;
             let mut note = format!("{w} × {h}, {}", clock(p.main_len()));
@@ -86,12 +102,62 @@ impl App {
             heading(ui, "FRAME RATE");
             choice(ui, &mut x.fps, &[(24, "24"), (30, "30"), (60, "60")]);
             heading(ui, "QUALITY");
-            choice(ui, &mut self.set.export_quality, &[(0, "Fastest"), (1, "Balanced"), (2, "Best")]);
+            choice(ui, &mut x.limit, &[(false, "By quality"), (true, "By file size")]);
+            if x.limit {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("At most").color(DIM));
+                    ui.add(egui::DragValue::new(&mut x.max_mb).speed(1.0).range(1.0..=100_000.0).max_decimals(0).suffix(" MB"));
+                    for m in [25.0, 100.0, 500.0] {
+                        if ui.small_button(format!("{m:.0}")).clicked() {
+                            x.max_mb = m;
+                        }
+                    }
+                });
+            } else {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().slider_width = 270.0;
+                    ui.add(egui::Slider::new(&mut self.set.export_level, 0..=100).trailing_fill(true).suffix("%"));
+                    let l = self.set.export_level;
+                    ui.label(RichText::new(if l < 35 { "Small" } else if l < 65 { "Good" } else if l < 90 { "High" } else { "Best" }).color(DIM));
+                });
+            }
+            heading(ui, "EFFORT");
+            choice(ui, &mut self.set.export_effort, &[(0, "Fast"), (1, "Normal"), (2, "Careful")]);
             let gpu = self.gpu.lock().unwrap().as_ref().and_then(|v| v.first().cloned());
             if let Some(g) = &gpu {
                 let mut on = !x.cpu;
                 ui.checkbox(&mut on, format!("Use the {} (faster)", g.label));
                 x.cpu = !on;
+            }
+            let codec = gpu.filter(|_| !x.cpu).unwrap_or(Codec::cpu());
+            let job = Job_ { path: x.path.clone(), size: (w, h), fps: x.fps, quality: self.set.export_level, effort: self.set.export_effort, limit: x.limit.then_some(x.max_mb), codec };
+            if !x.limit {
+                let same = Job_ { path: PathBuf::new(), ..job.clone() };
+                if x.guess.as_ref().is_none_or(|g| g.of != same) {
+                    x.guess = Some(Guess { of: same, since: Instant::now(), cancel: Default::default(), rx: None, mb: None });
+                }
+                let g = x.guess.as_mut().unwrap();
+                // Wait until the slider rests.
+                if g.rx.is_none() && g.since.elapsed().as_millis() > 500 {
+                    let (tx, rx) = channel();
+                    let (p2, s2, c2, x2) = (p.clone(), g.of.clone(), g.cancel.clone(), ctx.clone());
+                    std::thread::spawn(move || {
+                        let _ = tx.send(export::estimate(&p2, &s2, &c2));
+                        x2.request_repaint();
+                    });
+                    g.rx = Some(rx);
+                }
+                if g.mb.is_none() {
+                    g.mb = g.rx.as_ref().and_then(|r| r.try_recv().ok());
+                    ctx.request_repaint_after(Duration::from_millis(150));
+                }
+                let line = match &g.mb {
+                    None => "Working out the file size…".to_string(),
+                    Some(Ok(m)) if *m < 10.0 => format!("About {m:.1} MB"),
+                    Some(Ok(m)) => format!("About {m:.0} MB"),
+                    Some(Err(_)) => String::new(),
+                };
+                ui.label(RichText::new(line).small().color(DIM));
             }
             heading(ui, "SAVE AS");
             ui.horizontal(|ui| {
@@ -111,24 +177,19 @@ impl App {
                     });
                 }
             });
-            if x.path.extension().is_none_or(|e| !["mp4", "mov", "mkv"].contains(&e.to_string_lossy().to_lowercase().as_str())) && !x.path.as_os_str().is_empty() {
-                let mut n = x.path.clone().into_os_string();
-                n.push(".mp4");
-                ui.label(RichText::new(format!("Will be saved as {}", Path::new(&n).file_name().unwrap_or_default().to_string_lossy())).small().color(DIM));
+            let real = export::mp4(&x.path);
+            if real != x.path && !x.path.as_os_str().is_empty() {
+                ui.label(RichText::new(format!("Will be saved as {}", real.file_name().unwrap_or_default().to_string_lossy())).small().color(DIM));
             }
-            if x.path.exists() {
+            if real.exists() {
                 ui.label(RichText::new("This file exists and will be replaced.").small().color(ACCENT));
             }
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 if primary(ui, "Export video").clicked() {
-                    if x.path.extension().is_none_or(|e| !["mp4", "mov", "mkv"].contains(&e.to_string_lossy().to_lowercase().as_str())) {
-                        let mut n = x.path.clone().into_os_string();
-                        n.push(".mp4");
-                        x.path = n.into();
-                    }
-                    let codec = gpu.filter(|_| !x.cpu).unwrap_or(Codec::cpu());
-                    let s = Job_ { path: x.path.clone(), size: (w, h), fps: x.fps, quality: self.set.export_quality, codec };
+                    x.guess = None;
+                    x.path = real.clone();
+                    let s = Job_ { path: real, ..job };
                     let (tx, rx) = channel();
                     let prog: Arc<Progress> = Default::default();
                     let (p2, g2, c2) = (p.clone(), prog.clone(), ctx.clone());

@@ -27,7 +27,7 @@ impl ScreenPreview {
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (s2, out, ctx, mons) = (stop.clone(), self.latest.clone(), ctx.clone(), t.monitors.clone());
         let th = std::thread::spawn(move || {
-            let Ok(mut src) = capture::open(area, &mons, 4, false, None, &mut |_| {}) else { return };
+            let Ok(mut src) = capture::open(area, &mons, 4, capture::Cursor::Separate, None, &mut |_| {}) else { return };
             while !s2.load(Relaxed) {
                 let got = src.next(&mut |f| {
                     let k = (f.w as f64 / 1100.0).max(1.0);
@@ -178,6 +178,9 @@ impl App {
         heading(ui, "OPTIONS");
         choice(ui, &mut self.set.fps, &[(30, "30 fps"), (60, "60 fps")]);
         ui.checkbox(&mut self.set.cursor, "Show mouse pointer");
+        if !self.found.targets.system_picker {
+            ui.checkbox(&mut self.set.auto_zoom, "Zoom in on clicks").on_hover_text("Adds zooms that follow the mouse. You can change or remove them in the editor.");
+        }
         if !self.found.targets.system_picker {
             ui.checkbox(&mut self.set.countdown, "3 second countdown");
         }
