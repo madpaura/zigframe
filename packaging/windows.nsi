@@ -1,5 +1,6 @@
 ; Per-user installer: no administrator rights needed.
 Unicode true
+Target amd64-unicode
 SetCompressor /SOLID lzma
 !include "MUI2.nsh"
 Name "Zipreel"
