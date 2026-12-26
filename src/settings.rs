@@ -1,0 +1,77 @@
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Default)]
+pub enum Source {
+    #[default]
+    Screen,
+    Window,
+    Area,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub folder: PathBuf,
+    pub source: Source,
+    pub monitor: usize,
+    pub area: Option<crate::capture::Area>,
+    pub fps: u32,
+    pub cursor: bool,
+    pub countdown: bool,
+    pub mic: bool,
+    pub mic_id: String,
+    pub system: bool,
+    pub camera: bool,
+    pub camera_id: String,
+    /// Prefer the graphics chip for encoding.
+    pub gpu: bool,
+    pub remember_share: bool,
+    pub portal_token: Option<String>,
+    pub export_height: usize,
+    pub export_quality: u8,
+    pub recent: Vec<PathBuf>,
+}
+impl Default for Settings {
+    fn default() -> Self {
+        let base = dirs::video_dir().or_else(dirs::home_dir).unwrap_or_default();
+        Settings {
+            folder: base.join("Zipreel"),
+            source: Source::Screen,
+            monitor: 0,
+            area: None,
+            fps: 30,
+            cursor: true,
+            countdown: true,
+            mic: true,
+            mic_id: String::new(),
+            system: true,
+            camera: false,
+            camera_id: String::new(),
+            gpu: true,
+            remember_share: true,
+            portal_token: None,
+            export_height: 1080,
+            export_quality: 1,
+            recent: vec![],
+        }
+    }
+}
+fn file() -> Option<PathBuf> {
+    Some(dirs::config_dir()?.join("zipreel").join("settings.json"))
+}
+impl Settings {
+    pub fn load() -> Self {
+        file().and_then(|f| std::fs::read(f).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    }
+    pub fn save(&self) {
+        if let Some(f) = file() {
+            let _ = std::fs::create_dir_all(f.parent().unwrap());
+            let _ = std::fs::write(f, serde_json::to_vec_pretty(self).unwrap());
+        }
+    }
+    pub fn add_recent(&mut self, p: PathBuf) {
+        self.recent.retain(|r| *r != p);
+        self.recent.insert(0, p);
+        self.recent.truncate(12);
+    }
+}

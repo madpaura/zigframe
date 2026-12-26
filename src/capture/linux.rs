@@ -80,7 +80,7 @@ fn x11_open(want: Area, fps: u32, cursor: bool) -> Result<X11, Box<dyn std::erro
         c.xfixes_query_version(5, 0)?.reply()?;
     }
     let len = (a.w * a.h * 4) as usize;
-    let mut mk = || -> Result<Seg, Box<dyn std::error::Error>> {
+    let mk = || -> Result<Seg, Box<dyn std::error::Error>> {
         unsafe {
             let shmid = libc::shmget(libc::IPC_PRIVATE, len, libc::IPC_CREAT | 0o600);
             if shmid < 0 {

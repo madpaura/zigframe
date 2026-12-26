@@ -4,11 +4,14 @@ mod capture;
 mod export;
 mod media;
 mod mixer;
+mod player;
 mod project;
 mod record;
 mod render;
 mod scale;
+mod settings;
 mod text;
+mod ui;
 mod wave;
 mod cli;
 
@@ -16,5 +19,10 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let Some(code) = cli::run(&args) {
         std::process::exit(code);
+    }
+    if let Err(e) = ui::run(args.first().map(Into::into)) {
+        eprintln!("zipreel: {e}");
+        rfd::MessageDialog::new().set_title("Zipreel").set_description(&e).set_level(rfd::MessageLevel::Error).show();
+        std::process::exit(1);
     }
 }

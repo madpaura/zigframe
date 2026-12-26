@@ -17,9 +17,12 @@ pub fn run(args: &[String]) -> Option<i32> {
         "record" => record(&args[1..]),
         "new" => new(&args[1..]),
         "export" => export(&args[1..]),
+        "bench-play" => bench_play(&args[1..]),
         "still" => still(&args[1..]),
+        #[cfg(target_os = "linux")]
+        c @ ("toggle" | "pause") => send_remote(c),
         "--help" | "-h" | "help" => {
-            println!("zipreel [project]                 open the app\nzipreel devices                   list screens, cameras, microphones and encoders\nzipreel record --seconds N [--out DIR] [--fps 30|60] [--region X,Y,W,H] [--mic] [--system] [--camera] [--cpu]\nzipreel new PROJECT FILE|RECORDING...   start a project from files\nzipreel export PROJECT OUT.mp4 [--height 1080] [--fps N] [--quality 0-2] [--cpu]\nzipreel still PROJECT SECONDS OUT.png");
+            println!("zipreel [project or video]        open the app\nzipreel toggle | pause            start/stop or pause the running app (bind these to a desktop shortcut)\nzipreel devices                   list screens, cameras, microphones and encoders\nzipreel record --seconds N [--out DIR] [--fps 30|60] [--region X,Y,W,H] [--mic] [--system] [--camera] [--cpu]\nzipreel new PROJECT FILE|RECORDING...   start a project from files\nzipreel export PROJECT OUT.mp4 [--height 1080] [--fps N] [--quality 0-2] [--cpu]\nzipreel still PROJECT SECONDS OUT.png");
             Ok(())
         }
         _ => return None,
@@ -141,4 +144,64 @@ fn still(args: &[String]) -> media::Res<()> {
     let [file, t, out, ..] = args else { return Err("usage: zipreel still PROJECT SECONDS OUT.png".into()) };
     let p = Project::load(PathBuf::from(file).as_path())?;
     export::still(&p, t.parse().map_err(|_| "bad time")?, p.aspect.size(1080), PathBuf::from(out).as_path())
+}
+
+#[cfg(target_os = "linux")]
+fn remote_path() -> PathBuf {
+    dirs::runtime_dir().unwrap_or_else(std::env::temp_dir).join("zipreel.sock")
+}
+#[cfg(target_os = "linux")]
+fn send_remote(what: &str) -> media::Res<()> {
+    use std::io::Write;
+    std::os::unix::net::UnixStream::connect(remote_path()).and_then(|mut s| s.write_all(what.as_bytes())).map_err(|_| "Zipreel is not running".into())
+}
+/// Lets a desktop shortcut control the running window.
+#[cfg(target_os = "linux")]
+pub fn serve_remote(f: impl Fn(crate::ui::Remote) + Send + 'static) {
+    use std::io::Read;
+    let p = remote_path();
+    if std::os::unix::net::UnixStream::connect(&p).is_ok() {
+        return; // another window already listens
+    }
+    let _ = std::fs::remove_file(&p);
+    let Ok(l) = std::os::unix::net::UnixListener::bind(&p) else { return };
+    std::thread::spawn(move || {
+        for mut s in l.incoming().flatten() {
+            let mut b = String::new();
+            let _ = s.set_read_timeout(Some(Duration::from_secs(1)));
+            let _ = s.read_to_string(&mut b);
+            match b.as_str() {
+                "toggle" => f(crate::ui::Remote::Toggle),
+                "pause" => f(crate::ui::Remote::Pause),
+                _ => {}
+            }
+        }
+    });
+}
+
+/// Plays a project without a window and reports how smooth it was.
+fn bench_play(args: &[String]) -> media::Res<()> {
+    let p = Project::load(PathBuf::from(args.first().ok_or("project?")?).as_path())?;
+    let secs: f64 = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(4.0);
+    let pl = crate::player::Player::new(std::sync::Arc::new(p), egui::Context::default());
+    pl.set_size((960, 540));
+    pl.play(true);
+    let (t0, mut n, mut worst) = (std::time::Instant::now(), 0, 0f64);
+    let mut last = t0;
+    while t0.elapsed().as_secs_f64() < secs {
+        if pl.take_frame().is_some() {
+            if n > 0 {
+                worst = worst.max(last.elapsed().as_secs_f64());
+            }
+            n += 1;
+            last = std::time::Instant::now();
+        }
+        std::thread::sleep(Duration::from_millis(1));
+        if std::env::var_os("ZR_TRACE").is_some() && n % 15 == 0 {
+            eprintln!("{:.2} {:.2}", t0.elapsed().as_secs_f64(), pl.time());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    println!("{n} frames in {secs} s, position {:.2}, longest gap {:.0} ms", pl.time(), worst * 1000.0);
+    Ok(())
 }

@@ -1,6 +1,6 @@
 //! Sound in and out: 48 kHz stereo everywhere inside the app.
 use crate::media::Res;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 
 pub const RATE: u32 = 48_000;
@@ -70,9 +70,9 @@ impl Input {
 impl Drop for Input {
     fn drop(&mut self) {
         self.stop.store(true, Relaxed);
+        // Never wait here: a stuck sound server must not freeze the window.
         if let Some(t) = self.thread.take() {
             t.thread().unpark();
-            let _ = t.join();
         }
     }
 }
@@ -80,17 +80,22 @@ impl Drop for Input {
 /// Speaker output that pulls from a callback and reports how much has been heard.
 pub struct Output {
     stop: Arc<AtomicBool>,
-    heard: Arc<AtomicU64>,
+    /// First request (the device buffer), all requests, time of the latest.
+    fed: Arc<Mutex<Option<(u64, u64, std::time::Instant)>>>,
     ok: Arc<AtomicBool>,
+    began: std::time::Instant,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 impl Output {
     pub fn open(mut pull: impl FnMut(&mut [f32]) + Send + 'static) -> Output {
-        let mut o = Output { stop: Default::default(), heard: Default::default(), ok: Arc::new(AtomicBool::new(true)), thread: None };
-        let (stop, heard, ok) = (o.stop.clone(), o.heard.clone(), o.ok.clone());
+        let mut o = Output { stop: Default::default(), fed: Default::default(), ok: Arc::new(AtomicBool::new(true)), began: std::time::Instant::now(), thread: None };
+        let (stop, fed, ok) = (o.stop.clone(), o.fed.clone(), o.ok.clone());
         let f = move |b: &mut [f32]| {
             pull(b);
-            heard.fetch_add(b.len() as u64 / 2, Relaxed);
+            let n = b.len() as u64 / 2;
+            let mut f = fed.lock().unwrap();
+            let (first, all) = f.map_or((n, n), |f| (f.0, f.1 + n));
+            *f = Some((first, all, std::time::Instant::now()));
         };
         let t = std::thread::spawn(move || {
             if sys::play(Box::new(f), &stop).is_err() {
@@ -100,21 +105,32 @@ impl Output {
         o.thread = Some(t);
         o
     }
-    /// Frames handed to the device so far, or None if there is no sound device.
-    pub fn frames(&self) -> Option<u64> {
-        self.ok.load(Relaxed).then(|| self.heard.load(Relaxed))
+    /// Seconds heard so far, or None if there is no sound device.
+    pub fn heard(&self) -> Option<f64> {
+        if !self.ok.load(Relaxed) {
+            return None;
+        }
+        let Some((first, all, at)) = *self.fed.lock().unwrap() else {
+            // Still connecting. Give up on sound if that takes too long.
+            let t = self.began.elapsed().as_secs_f64();
+            return Some((t - 1.0).max(0.0));
+        };
+        // A request means that much was just played; run on from there until the buffer would be empty.
+        let run = at.elapsed().as_secs_f64().min(first as f64 / RATE as f64);
+        Some((all - first) as f64 / RATE as f64 + run)
     }
 }
 impl Drop for Output {
     fn drop(&mut self) {
         self.stop.store(true, Relaxed);
+        // Never wait here: a stuck sound server must not freeze the window.
         if let Some(t) = self.thread.take() {
             t.thread().unpark();
-            let _ = t.join();
         }
     }
 }
-/// Buffering between "handed over" and "heard".
+/// Buffer asked of the sound server.
+#[cfg(target_os = "linux")]
 pub const OUT_LATENCY: f64 = 0.05;
 
 pub fn devices() -> Devices {
@@ -129,7 +145,16 @@ mod sys {
     use pulseaudio::{AsPlaybackSource, Client, protocol::*};
 
     fn client() -> Res<Client> {
-        Client::from_env(c"Zipreel").map_err(|_| "no sound server found (PipeWire or PulseAudio)".into())
+        // PulseAudio can turn a client away while it is still settling its login cookie.
+        let mut last = String::new();
+        for _ in 0..4 {
+            match Client::from_env(c"Zipreel") {
+                Ok(c) => return Ok(c),
+                Err(e) => last = e.to_string(),
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        Err(format!("cannot reach the sound server ({last})"))
     }
     fn spec() -> SampleSpec {
         SampleSpec { format: SampleFormat::Float32Le, channels: 2, sample_rate: RATE }

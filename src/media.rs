@@ -88,14 +88,13 @@ impl ErrBuf {
 pub struct Info {
     pub width: u32,
     pub height: u32,
-    pub fps: f64,
     pub duration: f64,
     pub has_audio: bool,
     pub is_still: bool,
 }
 impl From<ZrInfo> for Info {
     fn from(i: ZrInfo) -> Self {
-        Info { width: i.width as u32, height: i.height as u32, fps: i.fps, duration: i.duration, has_audio: i.has_audio != 0, is_still: i.is_still != 0 }
+        Info { width: i.width as u32, height: i.height as u32, duration: i.duration, has_audio: i.has_audio != 0, is_still: i.is_still != 0 }
     }
 }
 
@@ -180,6 +179,7 @@ impl View<'_> {
         o
     }
 }
+#[cfg_attr(not(windows), allow(dead_code))]
 pub enum Picture<'a> {
     Yuv(View<'a>),
     Bgra { w: usize, h: usize, data: &'a [u8], stride: usize },

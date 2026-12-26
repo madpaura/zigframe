@@ -182,9 +182,10 @@ fn plane_band(src: &[u8], stride: usize, sw: usize, sh: usize, hx: &Axis, vy: &A
             out.copy_from_slice(&line);
             continue;
         }
-        let edge = ((round.rad + 2.0) as usize).min(n.div_ceil(2));
-        out[edge..n - edge].copy_from_slice(&line[edge..n - edge]);
-        for x in (0..edge).chain(n - edge..n) {
+        let edge = (round.rad + 2.0) as usize;
+        let (a, b) = if edge * 2 >= n { (n, n) } else { (edge, n - edge) };
+        out[a..b].copy_from_slice(&line[a..b]);
+        for x in (0..a).chain(b..n) {
             let m = round.at((x0 + x) as f64 + 0.5, cy);
             out[x] = ((line[x] as u32 * m + out[x] as u32 * (256 - m)) >> 8) as u8;
         }
@@ -227,6 +228,12 @@ mod tests {
     }
     #[test]
     fn overhang_and_corners() {
+        // Every size of round picture, odd chroma widths included.
+        let s = ramp(640, 360);
+        for d in 4..90 {
+            let mut c = Yuv::new(100, 100);
+            blit(&s.view(), RectF::new(0.0, 0.0, 360.0, 360.0), &mut c, RectF::new(3.0, 3.0, d as f64, d as f64), d as f64, false);
+        }
         let s = ramp(640, 360);
         let mut d = Yuv::new(200, 200);
         blit(&s.view(), RectF::new(0.0, 0.0, 640.0, 360.0), &mut d, RectF::new(-300.0, -100.0, 900.0, 500.0), 0.0, true);

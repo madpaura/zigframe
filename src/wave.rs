@@ -26,9 +26,6 @@ impl Wave {
         let frames = (map.len() - 44) / 4;
         Ok(Wave { map, frames, peaks: OnceLock::new() })
     }
-    pub fn frames(&self) -> usize {
-        self.frames
-    }
     #[inline]
     pub fn at(&self, i: i64) -> [f32; 2] {
         if i < 0 || i as usize >= self.frames {
@@ -66,7 +63,7 @@ pub fn get(p: &Path) -> Option<Arc<Wave>> {
     }
     let w = Wave::open(p).ok().map(Arc::new);
     if let Some(w) = w.clone() {
-        std::thread::spawn(move || drop(w.peaks().len()));
+        std::thread::spawn(move || w.peaks().len());
     }
     store().lock().unwrap().insert(p.to_path_buf(), w.clone());
     w
