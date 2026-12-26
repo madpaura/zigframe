@@ -938,7 +938,8 @@ impl Project {
         let mut p = self.clone();
         p.paths(|x| {
             if let Ok(r) = x.strip_prefix(dir) {
-                *x = r.to_path_buf();
+                // Forward slashes work on both systems, so a project can move between them.
+                *x = if cfg!(windows) { r.to_string_lossy().replace('\\', "/").into() } else { r.to_path_buf() };
             }
         });
         let tmp = file.with_extension("tmp");

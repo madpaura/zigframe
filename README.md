@@ -18,29 +18,40 @@ The files are not code-signed, so SmartScreen shows a warning the first time: ch
 
 - Whole screen, one window, or an area you drag
 - Microphone and computer sound, kept as separate tracks
-- Camera, kept as a separate video so you can move or hide it later
+- One or more cameras, kept as separate videos so you can move, hide or switch them later
 - The mouse is recorded separately, so its size and effects can be changed later
-- 30 or 60 fps, pause and resume, countdown
-- `Ctrl+Alt+R` starts and stops, `Ctrl+Alt+P` pauses
+- The shortcuts you press can be shown in the video. What you type is never written down
+- Draw on the screen while recording: pen, arrow, box, five colours
+- Notes window with scrolling text. On Windows it does not show up in the recording
+- 30 or 60 fps, pause and resume, countdown, start at a set time, stop after a set time
+- `Ctrl+Alt+R` starts and stops, `Ctrl+Alt+P` pauses, `Ctrl+Alt+A` draws
 
 On Wayland, clicks are private to each app, so *Zoom on clicks* needs X11 or Windows; following the mouse works
 on GNOME and KDE. The desktop shows its own dialog to pick the screen. Wayland does not let apps claim global
-shortcuts, so bind `zipreel toggle` and `zipreel pause` to keys in your desktop settings.
+shortcuts, so bind `zipreel toggle`, `zipreel pause` and `zipreel draw` to keys in your desktop settings.
 
 If the app or the computer goes down while recording, the take is under *Recent* the next time you open Zipreel.
 
 ## Edit
 
-- Split, trim, reorder, change speed (voices keep their pitch), fade
+- Split, trim, reorder, copy and paste, freeze a frame, crop, adjust colours
+- Speed from slow motion to fast forward, also changing along the way (voices keep their pitch)
+- Transitions: dissolve, glide, slide, wipe, zoom, flash, with optional sounds
+- **Captions:** speech is turned into text on your own computer, word by word, in about a hundred languages, with an
+  English translation if you want one. Cut the video by deleting words. Save the subtitles as SRT
 - **Remove pauses:** finds the silent parts and cuts them all at once
 - **Follow the mouse:** zoom in on every click, or glide after the mouse all the time
 - Pointer size and smoothing, click rings and ripples, glow, spotlight, hide when it rests
-- Titles, name tags and captions; zoom in on a spot; blur something private
+- Titles, name tags, shapes, arrows; zoom in on a spot; blur something private and have the blur follow it
 - Camera as a circle, rounded or square, side by side, or full screen: any size and place, five
   formats, outline, shadow, mirror, zoom
-- Backgrounds: ready-made, your own colours, a picture, or the blurred screen, with border, corners and shadow
-- Music that gets quieter while you talk
-- Background noise removal
+- **Remove what is behind you**, or blur it, without a green screen. Green screens work too
+- Backgrounds: ready-made, your own colours, a picture, or the blurred screen, with border, corners and shadow.
+  Moving backgrounds; a window, browser, laptop or phone frame around the screen
+- Record your voice over the finished video
+- Sound: background noise and echo removal, bass, middle and treble, even loudness, click and transition sounds,
+  music that gets quieter while you talk
+- **Styles:** save a look and put it on every new recording by itself
 - Chapters, copied in the form YouTube reads
 
 | Key | Does |
@@ -51,15 +62,18 @@ If the app or the computer goes down while recording, the take is under *Recent*
 | S | Split at the playhead |
 | Q, W | Trim before, after the playhead |
 | M | Chapter here |
+| I, O | Start and end of the part to export |
+| Ctrl+C, Ctrl+V | Copy, paste |
 | Delete | Remove and close the gap |
 | Ctrl+Z, Ctrl+Shift+Z | Undo, redo |
 | Ctrl+E | Export |
 
 ## Export
 
-MP4 (H.264 and AAC) from 480p to 4K, in 16:9, 9:16 for Shorts, or 1:1. Choose a quality from 0 to 100 and see
+MP4 with H.264, HEVC or AV1 video and AAC sound, from 480p to 4K, in 16:9, 9:16 for Shorts, or 1:1. Choose a quality from 0 to 100 and see
 the file size it will give, or set the largest file you want. Sound is matched to YouTube's
 loudness of -14 LUFS. NVIDIA, AMD and Intel video encoders are used when they work, otherwise the CPU.
+Several exports can wait in line, and you can keep editing meanwhile. Export the whole video or a part of it.
 
 ## Build it yourself
 

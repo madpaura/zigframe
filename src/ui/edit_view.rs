@@ -667,7 +667,7 @@ impl App {
                         slider(ui, "Zoom", &mut c.cam.zoom, 1.0..=3.0, true);
                         ui.checkbox(&mut c.cam.mirror, "Mirror the camera");
                         heading(ui, "BEHIND YOU");
-                        choice(ui, &mut c.cam.behind, &[(Behind::Keep, "Keep"), (Behind::Person, "Remove"), (Behind::Green, "Green screen")]);
+                        choice(ui, &mut c.cam.behind, &[(Behind::Keep, "Keep"), (Behind::Person, "Remove"), (Behind::Green, "Green")]);
                         if c.cam.behind != Behind::Keep {
                             choice(ui, &mut c.cam.soften, &[(false, "See-through"), (true, "Blurred")]);
                         }

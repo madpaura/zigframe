@@ -55,7 +55,10 @@ pub fn run(args: &[String]) -> Res<()> {
     }
     let o = eframe::NativeOptions { viewport: vp.with_fullscreen(whole != 0 && aw <= 0), renderer: eframe::Renderer::Glow, ..Default::default() };
     let b = Board { area: Area { x, y, w: aw, h: ah }, placed: aw <= 0, whole: whole != 0, raw: Some(img), tex: None, lines: vec![], tool: Tool::Pen, color: 0, drawing: false };
-    eframe::run_native("Zipreel drawing", o, Box::new(move |_| Ok(Box::new(b)))).map_err(|e| e.to_string())
+    eframe::run_native("Zipreel drawing", o, Box::new(move |cc| {
+        crate::ui::theme::apply(&cc.egui_ctx);
+        Ok(Box::new(b))
+    })).map_err(|e| e.to_string())
 }
 
 impl eframe::App for Board {
@@ -136,7 +139,7 @@ impl eframe::App for Board {
                 }
                 Tool::Arrow => {
                     let d = (b - a).normalized();
-                    let head = (w * 5.0).min(a.distance(b));
+                    let head = (w * 7.0).min(a.distance(b));
                     p.line_segment([a, b - d * head * 0.7], s);
                     round(a);
                     let n = vec2(-d.y, d.x) * head * 0.5;

@@ -244,7 +244,9 @@ fn captions(args: &[String]) -> media::Res<()> {
     let [file, out, ..] = args else { return Err("usage: zipreel captions PROJECT OUT.srt [--lang en] [--translate]".into()) };
     let file = PathBuf::from(file);
     let mut p = Project::load(&file)?;
-    for m in p.media.iter_mut().filter(|m| m.words.is_none()) {
+    // Music has no words worth writing down.
+    let used: Vec<_> = p.clips.iter().map(|c| c.media).collect();
+    for m in p.media.iter_mut().filter(|m| m.words.is_none() && (m.mic.is_some() || used.contains(&m.id))) {
         let Some(sound) = m.mic_clean.as_ref().or(m.mic.as_ref()).or(m.system.as_ref()) else { continue };
         let ask = crate::speech::Ask { sound, lang: opt(args, "--lang").unwrap_or("auto"), translate: has(args, "--translate"), model: opt(args, "--model").map(PathBuf::from) };
         m.words = Some(crate::speech::listen(&ask, &Default::default(), &|_| ())?.into());

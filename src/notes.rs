@@ -53,7 +53,8 @@ impl View {
 impl eframe::App for View {
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        if !std::mem::replace(&mut self.hidden, true) {
+        let first = !std::mem::replace(&mut self.hidden, true);
+        if first {
             // Windows leaves it out of every recording. Elsewhere this does nothing.
             ctx.send_viewport_cmd(egui::ViewportCommand::ContentProtected(true));
         }
@@ -81,7 +82,11 @@ impl eframe::App for View {
             }
             let o = egui::ScrollArea::vertical().auto_shrink([false, false]).vertical_scroll_offset(self.at).show(ui, |ui| {
                 let e = egui::TextEdit::multiline(&mut self.n.text).hint_text("Write or paste what you want to say").font(egui::FontId::proportional(self.n.size)).desired_width(f32::INFINITY).frame(egui::Frame::NONE);
-                if ui.add_sized(ui.available_size(), e).changed() {
+                let r = ui.add_sized(ui.available_size(), e);
+                if first {
+                    r.request_focus();
+                }
+                if r.changed() {
                     self.changed = Instant::now();
                 }
                 // Lets the last line reach the top.

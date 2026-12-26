@@ -355,7 +355,7 @@ impl App {
             Source::Window => match self.window.and_then(|i| t.windows.get(i)) {
                 Some(w) => w.area,
                 None => {
-                    self.rec = Rec::Idle;
+                    self.cancel_countdown();
                     return self.fail("Choose a window to record first");
                 }
             },
@@ -376,11 +376,9 @@ impl App {
         let system = self.system.clone().filter(|_| self.set.system);
         let cameras: Vec<_> = self.cameras.iter().map(|c| c.1.clone()).collect();
         let known = (!t.system_picker).then_some(area);
-        for (on, i, what) in [(self.set.mic, &mic, "microphone"), (self.set.system, &system, "computer sound")] {
-            if let Some(e) = i.as_ref().and_then(|i| i.error()).filter(|_| on) {
-                self.rec = Rec::Idle;
-                return self.fail(format!("{e}. Fix it or turn {what} off."));
-            }
+        if let Some(e) = self.no_sound() {
+            self.cancel_countdown();
+            return self.fail(e);
         }
         let (tx, rx) = channel();
         let ctx = self.ctx.clone();
@@ -392,7 +390,16 @@ impl App {
         self.rec = Rec::Starting(rx);
     }
 
+    /// What is wrong with the chosen sound inputs, if anything.
+    fn no_sound(&self) -> Option<String> {
+        let mic = self.mic.as_ref().filter(|_| self.set.mic).map(|m| &m.1);
+        let system = self.system.as_ref().filter(|_| self.set.system);
+        [(mic, "microphone"), (system, "computer sound")].into_iter().find_map(|(i, what)| i.and_then(|i| i.error()).map(|e| format!("{e}. Fix it or turn the {what} off.")))
+    }
     fn begin(&mut self) {
+        if let Some(e) = self.no_sound() {
+            return self.fail(e);
+        }
         let wait = self.set.start_at.map(until);
         if wait.is_none() && (!self.set.countdown || self.found.targets.system_picker) {
             return self.start_recording();

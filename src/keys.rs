@@ -43,6 +43,8 @@ impl Watch {
                 }
                 s + k
             })
+            // Zipreel's own keys are not part of the video.
+            .filter(|k| !matches!(k.as_str(), "Ctrl+Alt+R" | "Ctrl+Alt+P" | "Ctrl+Alt+A"))
             .collect();
         self.last = h.keys.clone();
         out

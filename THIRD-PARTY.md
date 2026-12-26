@@ -1,12 +1,17 @@
 # Third-party software in Zipreel
 
-Zipreel is licensed under GPL-3.0-or-later (see LICENSE), because it includes x264.
+Zipreel is licensed under GPL-3.0-or-later (see LICENSE), because it includes x264 and x265.
 The programs below are built into it. The source of each is at the link given.
 
 | Part | Licence | Source |
 |---|---|---|
 | FFmpeg 8.1.4 (GPL build) | GPL-2.0-or-later | https://github.com/FFmpeg/FFmpeg |
 | x264 | GPL-2.0-or-later | https://code.videolan.org/videolan/x264 |
+| x265 4.1 | GPL-2.0-or-later | https://bitbucket.org/multicoreware/x265_git |
+| SVT-AV1 3.1.2 | BSD-3-Clause-Clear, with the AOM patent licence | https://gitlab.com/AOMediaCodec/SVT-AV1 |
+| whisper.cpp and ggml 1.9.6 | MIT | https://github.com/ggml-org/whisper.cpp |
+| Whisper base speech model | MIT | https://github.com/openai/whisper |
+| MediaPipe selfie segmentation model (landscape), converted | Apache-2.0 | https://github.com/google-ai-edge/mediapipe |
 | dav1d 1.5.1 | BSD-2-Clause | https://code.videolan.org/videolan/dav1d |
 | zlib | Zlib | https://zlib.net |
 | nv-codec-headers | MIT | https://github.com/FFmpeg/nv-codec-headers |
@@ -14,6 +19,7 @@ The programs below are built into it. The source of each is at the link given.
 | Implib.so (Linux) | MIT | https://github.com/yugr/Implib.so |
 | libva headers (Linux) | MIT | https://github.com/intel/libva |
 | libxkbcommon, libxcb, libXcursor, libXi, libXrandr, libXrender, libXfixes (Linux) | MIT / X11 | https://www.x.org |
+| Anton, Bebas Neue, Caveat, JetBrains Mono, Playfair Display, Poppins typefaces | OFL-1.1 (assets/fonts/OFL.txt) | https://github.com/google/fonts |
 | Inter typeface | OFL-1.1 (assets/Inter-OFL.txt) | https://github.com/rsms/inter |
 
 ## Rust crates
@@ -144,8 +150,8 @@ The programs below are built into it. The source of each is at the link given.
 - glutin_wgl_sys 0.6.1: Apache-2.0
 - guillotiere 0.7.0: MIT/Apache-2.0
 - half 2.7.1: MIT OR Apache-2.0
-- harfrust 0.5.2: MIT
 - harfrust 0.15.0: MIT
+- harfrust 0.5.2: MIT
 - hashbrown 0.15.5: MIT OR Apache-2.0
 - hashbrown 0.17.2: MIT OR Apache-2.0
 - hermit-abi 0.5.3: MIT OR Apache-2.0
@@ -181,8 +187,8 @@ The programs below are built into it. The source of each is at the link given.
 - libm 0.2.16: MIT
 - libredox 0.1.25: MIT
 - linebender_resource_handle 0.1.1: Apache-2.0 OR MIT
-- linux-raw-sys 0.4.15: Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT
 - linux-raw-sys 0.12.1: Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT
+- linux-raw-sys 0.4.15: Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT
 - litemap 0.8.3: Unicode-3.0
 - litrs 1.1.0: MIT OR Apache-2.0
 - lock_api 0.4.14: MIT OR Apache-2.0
@@ -394,16 +400,16 @@ The programs below are built into it. The source of each is at the link given.
 - windows-future 0.3.2: MIT OR Apache-2.0
 - windows-implement 0.60.2: MIT OR Apache-2.0
 - windows-interface 0.59.3: MIT OR Apache-2.0
-- windows-link 0.2.1: MIT OR Apache-2.0
 - windows-link 0.100.0: MIT OR Apache-2.0
 - windows-link 0.101.0: MIT OR Apache-2.0
+- windows-link 0.2.1: MIT OR Apache-2.0
 - windows-numerics 0.3.1: MIT OR Apache-2.0
 - windows-result 0.4.1: MIT OR Apache-2.0
 - windows-strings 0.5.1: MIT OR Apache-2.0
+- windows-sys 0.101.0: MIT OR Apache-2.0
 - windows-sys 0.52.0: MIT OR Apache-2.0
 - windows-sys 0.59.0: MIT OR Apache-2.0
 - windows-sys 0.61.2: MIT OR Apache-2.0
-- windows-sys 0.101.0: MIT OR Apache-2.0
 - windows-targets 0.52.6: MIT OR Apache-2.0
 - windows-threading 0.2.1: MIT OR Apache-2.0
 - windows_aarch64_gnullvm 0.52.6: MIT OR Apache-2.0
