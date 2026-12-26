@@ -70,10 +70,12 @@ pub trait Screen: Send {
 }
 
 /// Keeps a steady capture rhythm without drifting.
+#[cfg(target_os = "linux")]
 pub struct Pacer {
     next: std::time::Instant,
     step: std::time::Duration,
 }
+#[cfg(target_os = "linux")]
 impl Pacer {
     pub fn new(fps: u32) -> Self {
         Pacer { next: std::time::Instant::now(), step: std::time::Duration::from_secs_f64(1.0 / fps as f64) }

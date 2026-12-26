@@ -39,6 +39,9 @@ fn find_pauses(p: &Project, s: &Pauses) -> Vec<(f64, f64)> {
     out
 }
 
+/// Length of the fade that overlays start with.
+const FADE: f64 = 0.25;
+
 impl App {
     pub(super) fn edit_page(&mut self, ui: &mut Ui) {
         let Some(d) = &mut self.doc else {
@@ -81,6 +84,10 @@ impl App {
         let id = d.p.id();
         d.p.overlays.push(Overlay { id, start, dur, kind });
         d.sel = Sel::Overlay(id);
+        // Titles and pictures fade in, so step past that or the new item looks missing.
+        if !d.player.playing() && start + dur > d.player.time() + FADE {
+            d.player.seek(start + FADE);
+        }
     }
     fn split(&mut self) {
         let Some(d) = &mut self.doc else { return };
@@ -543,7 +550,7 @@ impl App {
                 heading(ui, "BACKGROUND");
                 ui.horizontal_wrapped(|ui| {
                     for (i, (name, a, b)) in BACKDROPS.iter().enumerate() {
-                        let (r, resp) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::click());
+                        let (r, resp) = ui.allocate_exact_size(vec2(23.0, 23.0), Sense::click());
                         let c = |c: &[u8; 3]| Color32::from_rgb(c[0], c[1], c[2]);
                         ui.painter().rect_filled(r, 6.0, c(a));
                         ui.painter().rect_filled(Rect::from_min_max(r.center_top(), r.max), 6.0, c(b));
@@ -610,7 +617,7 @@ fn pauses_panel(ui: &mut Ui, d: &mut Doc) {
     }
     let total: f64 = s.found.iter().map(|r| r.1 - r.0).sum();
     ui.add_space(6.0);
-    ui.label(RichText::new(if s.found.is_empty() { "No pauses found".into() } else { format!("{} pauses, {total:.1} s shorter", s.found.len()) }).strong());
+    ui.label(RichText::new(if s.found.is_empty() { "No pauses found".into() } else { format!("{} pause{}, {total:.1} s shorter", s.found.len(), if s.found.len() == 1 { "" } else { "s" }) }).strong());
     ui.add_space(6.0);
     let mut close = false;
     ui.horizontal(|ui| {

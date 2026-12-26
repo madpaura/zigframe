@@ -1,5 +1,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 mod audio;
+#[cfg(target_os = "linux")]
+mod bundled;
 mod capture;
 mod export;
 mod media;
@@ -20,6 +22,8 @@ fn main() {
     if let Some(code) = cli::run(&args) {
         std::process::exit(code);
     }
+    #[cfg(target_os = "linux")]
+    bundled::load();
     if let Err(e) = ui::run(args.first().map(Into::into)) {
         eprintln!("zipreel: {e}");
         rfd::MessageDialog::new().set_title("Zipreel").set_description(&e).set_level(rfd::MessageLevel::Error).show();

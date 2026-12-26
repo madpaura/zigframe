@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Zipreel
+Comment=Record your screen and edit videos
+Exec=zipreel %f
+Icon=zipreel
+Terminal=false
+Categories=AudioVideo;Video;Recorder;AudioVideoEditing;
+MimeType=application/x-zipreel;
+StartupWMClass=zipreel

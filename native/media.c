@@ -378,7 +378,8 @@ ZrEnc *zr_enc_open(const char *path, const ZrEncOpts *o, char *err, int errlen) 
         static const char *pre[] = {"superfast", "veryfast", "medium"};
         av_dict_set(&opt, "preset", o->realtime ? "ultrafast" : pre[q], 0);
         av_dict_set(&opt, "crf", o->realtime ? "17" : q == 0 ? "20" : q == 1 ? "19" : "17", 0);
-        if (o->realtime) av_dict_set(&opt, "x264-params", "scenecut=0:rc-lookahead=0:sync-lookahead=0", 0);
+        // Slice threads keep nothing back, so a sparse recording still reaches the disk at once.
+        if (o->realtime) av_dict_set(&opt, "x264-params", "scenecut=0:rc-lookahead=0:sync-lookahead=0:sliced-threads=1", 0);
     } else if (!strcmp(o->codec, "h264_nvenc")) {
         e->v->pix_fmt = AV_PIX_FMT_YUV420P;
         static const char *pre[] = {"p2", "p4", "p6"};
@@ -444,7 +445,10 @@ ZrEnc *zr_enc_open(const char *path, const ZrEncOpts *o, char *err, int errlen) 
     if ((r = av_frame_get_buffer(e->vf, 0)) < 0) goto fail;
     e->pkt = av_packet_alloc(); e->last = -1;
     if ((r = avio_open(&e->fmt->pb, path, AVIO_FLAG_WRITE)) < 0) { what = "cannot write file"; goto fail; }
-    if (o->realtime) av_dict_set(&opt, "cluster_time_limit", "1000", 0);  // lose at most a second on a crash
+    if (o->realtime) {  // lose at most a second on a crash
+        av_dict_set(&opt, "cluster_time_limit", "1000", 0);
+        e->fmt->flags |= AVFMT_FLAG_FLUSH_PACKETS;
+    }
     else av_dict_set(&opt, "movflags", "+faststart", 0);
     r = avformat_write_header(e->fmt, &opt);
     av_dict_free(&opt);

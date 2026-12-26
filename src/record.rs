@@ -431,6 +431,14 @@ pub fn load_manifest(dir: &Path) -> Res<Manifest> {
     Ok(m)
 }
 
+/// Recordings the app never got to open because it or the computer went down.
+pub fn unfinished(base: &Path) -> Vec<PathBuf> {
+    let Ok(l) = std::fs::read_dir(base) else { return vec![] };
+    let mut v: Vec<PathBuf> = l.flatten().map(|e| e.path()).filter(|d| d.join("recording.json").exists() && !d.join("project.zipreel").exists()).collect();
+    v.sort();
+    v
+}
+
 pub fn new_dir(base: &Path, kind: &str) -> PathBuf {
     let name = format!("{kind} {}", chrono::Local::now().format("%Y-%m-%d %H.%M.%S"));
     let mut p = base.join(&name);

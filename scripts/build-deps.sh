@@ -77,6 +77,11 @@ if [ "$T" = linux ]; then
       "${l%%:*}" "$V" "$PFX/lib" "${l##*:}" "$PFX/include" > "$PFX/lib/pkgconfig/${l%%:*}.pc"
   done
   cp /usr/lib/x86_64-linux-gnu/libz.a "$PFX/lib/"
+  # Small window-system libraries that some desktops lack; the binary carries them (src/bundled.rs).
+  mkdir -p "$PFX/bundled"
+  for l in libxkbcommon.so.0 libxcb-xkb.so.1 libxkbcommon-x11.so.0 libXrender.so.1 libXfixes.so.3 libXcursor.so.1 libXi.so.6 libXrandr.so.2; do
+    cp -L "/usr/lib/x86_64-linux-gnu/$l" "$PFX/bundled/"
+  done
   FF=(--enable-vaapi --enable-pthreads --enable-indev=v4l2 --enable-encoder=h264_vaapi)
 else
   mkdir -p "$PFX/include/AMF"; cp -r "$SRC/AMF/amf/public/include/." "$PFX/include/AMF/"

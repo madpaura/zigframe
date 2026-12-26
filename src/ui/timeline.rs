@@ -68,7 +68,10 @@ fn rows(p: &Project, lanes: &[usize]) -> (Vec<(usize, usize)>, usize) {
 }
 
 pub(super) fn show(ui: &mut Ui, d: &mut Doc) {
-    let area = ui.available_rect_before_wrap().shrink2(vec2(8.0, 2.0));
+    // Claim the whole space, or the panel shrinks to its smallest size.
+    let area = ui.available_rect_before_wrap();
+    ui.advance_cursor_after_rect(area);
+    let area = area.shrink2(vec2(8.0, 2.0));
     if area.width() < 50.0 || area.height() < 60.0 {
         return;
     }
@@ -110,7 +113,7 @@ pub(super) fn show(ui: &mut Ui, d: &mut Doc) {
     let (over, n_over) = rows(&d.p, &[0, 1, 2]);
     let (under, n_under) = rows(&d.p, &[3]);
     let avail = area.height() - RULER - MAIN - GAP * 2.0;
-    let row_h = ROW.min(avail / (n_over + n_under).max(1) as f32).max(9.0);
+    let row_h = ROW.min(avail / (n_over + n_under).max(1) as f32).max(13.0);
     let top = area.top() + RULER + GAP;
     let main = Rect::from_min_size(pos2(area.left(), top + n_over as f32 * row_h), vec2(area.width(), MAIN));
     p.rect_filled(main, 6.0, Color32::from_rgb(18, 19, 23));

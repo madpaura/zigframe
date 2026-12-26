@@ -21,8 +21,14 @@ pub fn run(args: &[String]) -> Option<i32> {
         "still" => still(&args[1..]),
         #[cfg(target_os = "linux")]
         c @ ("toggle" | "pause") => send_remote(c),
+        #[cfg(target_os = "linux")]
+        "install" => install(),
+        "--version" | "-V" => {
+            println!("zipreel {}", env!("CARGO_PKG_VERSION"));
+            Ok(())
+        }
         "--help" | "-h" | "help" => {
-            println!("zipreel [project or video]        open the app\nzipreel toggle | pause            start/stop or pause the running app (bind these to a desktop shortcut)\nzipreel devices                   list screens, cameras, microphones and encoders\nzipreel record --seconds N [--out DIR] [--fps 30|60] [--region X,Y,W,H] [--mic] [--system] [--camera] [--cpu]\nzipreel new PROJECT FILE|RECORDING...   start a project from files\nzipreel export PROJECT OUT.mp4 [--height 1080] [--fps N] [--quality 0-2] [--cpu]\nzipreel still PROJECT SECONDS OUT.png");
+            println!("zipreel [project or video]        open the app\nzipreel toggle | pause            start/stop or pause the running app (bind these to a desktop shortcut)\nzipreel install                   add Zipreel to your app menu (Linux)\nzipreel devices                   list screens, cameras, microphones and encoders\nzipreel record --seconds N [--out DIR] [--fps 30|60] [--region X,Y,W,H] [--mic] [--system] [--camera] [--cpu]\nzipreel new PROJECT FILE|RECORDING...   start a project from files\nzipreel export PROJECT OUT.mp4 [--height 1080] [--fps N] [--quality 0-2] [--cpu]\nzipreel still PROJECT SECONDS OUT.png");
             Ok(())
         }
         _ => return None,
@@ -34,6 +40,36 @@ pub fn run(args: &[String]) -> Option<i32> {
             1
         }
     })
+}
+
+/// Puts this file on the PATH and into the app menu, for this user only.
+#[cfg(target_os = "linux")]
+fn install() -> media::Res<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let e = |e: std::io::Error| format!("could not install: {e}");
+    let bin = dirs::executable_dir().ok_or("no home folder")?;
+    let data = dirs::data_dir().ok_or("no home folder")?;
+    let to = bin.join("zipreel");
+    let me = std::env::current_exe().map_err(e)?;
+    std::fs::create_dir_all(&bin).map_err(e)?;
+    if me != to {
+        // Write beside it and rename, so an open copy of the app is not disturbed.
+        let tmp = bin.join(".zipreel.new");
+        std::fs::copy(&me, &tmp).map_err(e)?;
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755)).map_err(e)?;
+        std::fs::rename(&tmp, &to).map_err(e)?;
+    }
+    let entry = include_str!("../packaging/zipreel.desktop").replace("Exec=zipreel", &format!("Exec=\"{}\"", to.display()));
+    for (path, body) in [("applications/zipreel.desktop", entry.as_bytes()), ("mime/packages/zipreel.xml", include_bytes!("../packaging/zipreel-mime.xml")), ("icons/hicolor/256x256/apps/zipreel.png", include_bytes!("../assets/icon.png"))] {
+        let f = data.join(path);
+        std::fs::create_dir_all(f.parent().unwrap()).map_err(e)?;
+        std::fs::write(f, body).map_err(e)?;
+    }
+    for (cmd, dir) in [("update-mime-database", "mime"), ("update-desktop-database", "applications")] {
+        let _ = std::process::Command::new(cmd).arg(data.join(dir)).output();
+    }
+    println!("Installed. Zipreel is now in your app menu.");
+    Ok(())
 }
 
 fn devices() -> media::Res<()> {
@@ -124,7 +160,14 @@ fn new(args: &[String]) -> media::Res<()> {
         } else {
             p.import(&i, &file.with_extension("media"), &mut |_| true)?
         };
-        p.add_clip(id, usize::MAX);
+        let (len, sound) = p.media(id).map(|m| (m.duration, m.video.is_none())).unwrap_or_default();
+        if sound {
+            let kind = Kind::Audio { media: id, src_in: 0.0, volume: 0.35, fade_in: 0.5, fade_out: 2.0, duck: true };
+            let id = p.id();
+            p.overlays.push(Overlay { id, start: 0.0, dur: len, kind });
+        } else {
+            p.add_clip(id, usize::MAX);
+        }
     }
     p.save(&file)
 }

@@ -33,7 +33,7 @@ impl App {
         let mut close = false;
         let mut say = None;
         let ctx = self.ctx.clone();
-        let m = egui::Modal::new(egui::Id::unique("export")).show(&ctx, |ui: &mut Ui| {
+        let m = egui::Modal::new(egui::Id::unique("export")).frame(egui::Frame::popup(&ctx.global_style()).inner_margin(20.0)).show(&ctx, |ui: &mut Ui| {
             ui.set_width(430.0);
             ui.label(RichText::new("Export").size(19.0).strong());
             ui.add_space(4.0);

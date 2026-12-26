@@ -1,0 +1,78 @@
+# Builds everything and tries the Windows app on a real Windows machine.
+# To turn it on, copy this file to .github/workflows/build.yml in the repository.
+name: Build
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            deps/linux
+            ~/.cargo/registry
+            target/linux
+          key: linux-${{ hashFiles('scripts/build-deps.sh', 'scripts/linux.Dockerfile', 'Cargo.lock') }}
+          restore-keys: linux-
+      - run: docker build -t zipreel-linux - < scripts/linux.Dockerfile
+      - run: rustup toolchain install stable --profile minimal
+      - name: Build and test
+        run: |
+          mkdir -p deps target ~/.cargo/registry
+          docker run --rm -v "$PWD:$PWD" -w "$PWD" -v "$HOME/.cargo:/root/.cargo" -v "$HOME/.rustup:/root/.rustup" \
+            -e PATH=/root/.cargo/bin:/usr/local/bin:/usr/bin:/bin zipreel-linux \
+            sh -c './scripts/build-deps.sh linux && ./scripts/build.sh linux && cargo test --release --locked --target-dir target/linux'
+          sudo chown -R "$USER" deps target ~/.cargo ~/.rustup
+      - uses: actions/upload-artifact@v4
+        with: { name: bin-linux, path: target/linux/release/zipreel }
+  windows:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            deps/windows
+            ~/.cargo/registry
+            target/windows
+          key: windows-${{ hashFiles('scripts/build-deps.sh', 'Cargo.lock') }}
+          restore-keys: windows-
+      - run: sudo apt-get update && sudo apt-get install -y mingw-w64 libz-mingw-w64-dev nasm meson ninja-build pkg-config
+      - run: rustup toolchain install stable --profile minimal --target x86_64-pc-windows-gnu
+      - run: ./scripts/build-deps.sh windows
+      - run: ./scripts/build.sh windows
+      - uses: actions/upload-artifact@v4
+        with: { name: bin-windows, path: target/windows/x86_64-pc-windows-gnu/release/zipreel.exe }
+  package:
+    needs: [linux, windows]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: bin-linux, path: target/linux/release }
+      - uses: actions/download-artifact@v4
+        with: { name: bin-windows, path: target/windows/x86_64-pc-windows-gnu/release }
+      - run: sudo apt-get update && sudo apt-get install -y nsis
+      - run: ./scripts/package.sh
+      - uses: actions/upload-artifact@v4
+        with: { name: Zipreel, path: dist }
+  try-on-windows:
+    needs: package
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: Zipreel, path: dist }
+      - run: ./scripts/try-on-windows.ps1
+        shell: pwsh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: windows-check, path: out }

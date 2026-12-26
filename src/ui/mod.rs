@@ -217,6 +217,13 @@ impl App {
             ctx,
         };
         a.look();
+        let lost = record::unfinished(&a.set.folder);
+        if !lost.is_empty() {
+            for d in &lost {
+                a.set.add_recent(d.join("project.zipreel"));
+            }
+            a.say("A recording was cut short. It is the first one under Recent.");
+        }
         if let Some(f) = open {
             let f = std::path::absolute(&f).unwrap_or(f);
             if f.extension().is_some_and(|e| e == "zipreel") { a.open_project(&f) } else { a.import(vec![f]) }
