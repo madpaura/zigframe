@@ -4,7 +4,7 @@ mod words_view;
 mod export_view;
 mod record_view;
 mod sound_view;
-mod theme;
+pub mod theme;
 mod timeline;
 
 use crate::audio::{self, Input};
@@ -29,6 +29,7 @@ enum Page {
 }
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Remote {
+    Draw,
     Toggle,
     Pause,
 }
@@ -44,10 +45,24 @@ struct Active {
     rec: Recording,
     mic: Option<Arc<Input>>,
     system: Option<Arc<Input>>,
-    camera: Option<Arc<Camera>>,
+    cameras: Vec<Arc<Camera>>,
+    /// The place on the desktop, when it is known.
+    area: Option<capture::Area>,
     /// Recording time when the user came back to this window.
     back: Option<f64>,
     away: bool,
+    drawing: Drawing,
+}
+/// The drawing board on the screen; it goes when the recording ends.
+#[derive(Default)]
+struct Drawing(Arc<Mutex<Option<std::process::Child>>>);
+impl Drop for Drawing {
+    fn drop(&mut self) {
+        if let Some(mut c) = self.0.lock().unwrap().take() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+    }
 }
 enum Rec {
     Idle,
@@ -134,17 +149,30 @@ pub struct App {
     gpu: Arc<Mutex<Option<Vec<Codec>>>>,
     mic: Option<(String, Arc<Input>)>,
     system: Option<Arc<Input>>,
-    camera: Option<(String, Arc<Camera>)>,
-    cam_tex: Option<egui::TextureHandle>,
+    /// The first one is the main camera.
+    cameras: Vec<(String, Arc<Camera>)>,
+    helpers: Vec<std::process::Child>,
+    cam_tex: Vec<egui::TextureHandle>,
     screen: record_view::ScreenPreview,
     doc: Option<Doc>,
     jobs: Vec<Job>,
     toast: Option<(String, bool, Instant)>,
     export: Option<export_view::Dialog>,
+    queue: Vec<export_view::Task>,
+    show_queue: bool,
+    /// The window was asked to close while an export is running.
+    ask_quit: bool,
+    quitting: bool,
+    styles: Vec<String>,
+    /// A name being typed for a new style, and whether texts and pictures go with it.
+    new_style: Option<(String, bool)>,
     copied: Option<edit_view::Copied>,
     /// Font names on this computer; filled in the background.
     fonts: Arc<Mutex<Vec<String>>>,
     remote: Receiver<Remote>,
+    /// Fonts for scripts met in the project, and the groups of letters already looked for.
+    scripts: (Vec<(String, egui::FontData)>, std::collections::HashSet<u32>),
+    later: std::sync::mpsc::Sender<Remote>,
     _keys: Option<global_hotkey::GlobalHotKeyManager>,
     keys_ok: bool,
     normal_size: egui::Vec2,
@@ -154,9 +182,10 @@ pub struct App {
 const SMALL: egui::Vec2 = egui::vec2(430.0, 64.0);
 
 /// Ctrl+Alt+R and Ctrl+Alt+P work from any app (Windows and X11). `zipreel toggle` covers Wayland.
-fn remote_control(ctx: &Context) -> (Receiver<Remote>, Option<global_hotkey::GlobalHotKeyManager>, bool) {
+fn remote_control(ctx: &Context) -> ((Receiver<Remote>, std::sync::mpsc::Sender<Remote>), Option<global_hotkey::GlobalHotKeyManager>, bool) {
     use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState, hotkey::*};
     let (tx, rx) = channel();
+    let rx = (rx, tx.clone());
     #[cfg(target_os = "linux")]
     {
         let (tx, ctx) = (tx.clone(), ctx.clone());
@@ -171,13 +200,15 @@ fn remote_control(ctx: &Context) -> (Receiver<Remote>, Option<global_hotkey::Glo
     let Ok(m) = GlobalHotKeyManager::new() else { return (rx, None, false) };
     let mods = Some(Modifiers::CONTROL | Modifiers::ALT);
     let (r, p) = (HotKey::new(mods, Code::KeyR), HotKey::new(mods, Code::KeyP));
+    let a = HotKey::new(mods, Code::KeyA);
     let ok = m.register(r).is_ok();
     let _ = m.register(p);
+    let _ = m.register(a);
     let ctx = ctx.clone();
     std::thread::spawn(move || {
         while let Ok(e) = GlobalHotKeyEvent::receiver().recv() {
             if e.state == HotKeyState::Pressed {
-                let _ = tx.send(if e.id == r.id() { Remote::Toggle } else { Remote::Pause });
+                let _ = tx.send(if e.id == r.id() { Remote::Toggle } else if e.id == a.id() { Remote::Draw } else { Remote::Pause });
                 ctx.request_repaint();
             }
         }
@@ -195,6 +226,15 @@ pub fn run(open: Option<PathBuf>) -> Res<()> {
     eframe::run_native("Zipreel", o, Box::new(move |cc| Ok(Box::new(App::new(cc, open))))).map_err(|e| format!("cannot open a window: {e}"))
 }
 
+const COUNT: Duration = Duration::from_secs(3);
+/// Time until this minute of the day comes round.
+fn until(minute: u32) -> Duration {
+    use chrono::Timelike;
+    let gone = chrono::Local::now().num_seconds_from_midnight() as i64;
+    let left = (minute as i64 * 60 - gone).rem_euclid(86400);
+    Duration::from_secs(if left == 0 { 86400 } else { left as u64 })
+}
+
 impl App {
     fn new(cc: &eframe::CreationContext, open: Option<PathBuf>) -> App {
         let ctx = cc.egui_ctx.clone();
@@ -202,8 +242,11 @@ impl App {
         let gpu: Arc<Mutex<Option<Vec<Codec>>>> = Default::default();
         let (g2, c2) = (gpu.clone(), ctx.clone());
         std::thread::spawn(move || {
-            *g2.lock().unwrap() = Some(media::working_gpu_encoders());
-            c2.request_repaint();
+            for c in media::candidates() {
+                let works = media::check_encoder(&c);
+                g2.lock().unwrap().get_or_insert_default().extend(works.then_some(c));
+                c2.request_repaint();
+            }
         });
         let (remote, keys, keys_ok) = remote_control(&ctx);
         let set = Settings::load();
@@ -218,16 +261,25 @@ impl App {
             gpu,
             mic: None,
             system: None,
-            camera: None,
-            cam_tex: None,
+            cameras: vec![],
+            helpers: vec![],
+            cam_tex: vec![],
             screen: Default::default(),
             doc: None,
             jobs: vec![],
             toast: None,
             export: None,
+            queue: vec![],
+            show_queue: false,
+            ask_quit: false,
+            quitting: false,
+            styles: crate::styles::dir().map(|d| crate::styles::list(&d)).unwrap_or_default(),
+            new_style: None,
             copied: None,
             fonts: { let f: Arc<Mutex<Vec<String>>> = Default::default(); let g = f.clone(); std::thread::spawn(move || { let v = crate::text::Fonts::families(); *g.lock().unwrap() = v; }); f },
-            remote,
+            remote: remote.0,
+            scripts: Default::default(),
+            later: remote.1,
             _keys: keys,
             keys_ok,
             normal_size: egui::vec2(1240.0, 780.0),
@@ -287,7 +339,7 @@ impl App {
 
     fn codec(&self) -> Codec {
         let g = self.gpu.lock().unwrap();
-        g.as_ref().filter(|_| self.set.gpu).and_then(|v| v.first().cloned()).unwrap_or(Codec::cpu())
+        g.as_ref().filter(|_| self.set.gpu).and_then(|v| Codec::best(v, media::Format::H264)).unwrap_or(Codec::cpu())
     }
 
     // ---- recording ---------------------------------------------------------
@@ -322,7 +374,8 @@ impl App {
         };
         let mic = self.mic.as_ref().filter(|_| self.set.mic).map(|m| m.1.clone());
         let system = self.system.clone().filter(|_| self.set.system);
-        let camera = self.camera.as_ref().filter(|_| self.set.camera).map(|c| c.1.clone());
+        let cameras: Vec<_> = self.cameras.iter().map(|c| c.1.clone()).collect();
+        let known = (!t.system_picker).then_some(area);
         for (on, i, what) in [(self.set.mic, &mic, "microphone"), (self.set.system, &system, "computer sound")] {
             if let Some(e) = i.as_ref().and_then(|i| i.error()).filter(|_| on) {
                 self.rec = Rec::Idle;
@@ -332,19 +385,21 @@ impl App {
         let (tx, rx) = channel();
         let ctx = self.ctx.clone();
         std::thread::spawn(move || {
-            let r = Recording::start(s, mic.as_deref(), system.as_deref(), camera.as_deref());
-            let _ = tx.send(r.map(|rec| Active { rec, mic, system, camera, back: None, away: false }));
+            let r = Recording::start(s, mic.as_deref(), system.as_deref(), &cameras);
+            let _ = tx.send(r.map(|rec| Active { rec, mic, system, cameras, area: known, back: None, away: false, drawing: Default::default() }));
             ctx.request_repaint();
         });
         self.rec = Rec::Starting(rx);
     }
 
     fn begin(&mut self) {
-        if !self.set.countdown || self.found.targets.system_picker {
+        let wait = self.set.start_at.map(until);
+        if wait.is_none() && (!self.set.countdown || self.found.targets.system_picker) {
             return self.start_recording();
         }
         self.screen.close();
-        self.rec = Rec::Countdown(Instant::now());
+        // A planned start counts down as well, so that it falls on the minute.
+        self.rec = Rec::Countdown(Instant::now() + wait.unwrap_or_default().saturating_sub(COUNT));
         self.shrink();
     }
     /// Become a small bar that stays on top. On Windows it is invisible to the recording.
@@ -359,9 +414,35 @@ impl App {
         }
     }
     fn unshrink(&mut self) {
+        // One planned start is one recording.
+        self.set.start_at = None;
         for c in [VC::ContentProtected(false), VC::Minimized(false), VC::WindowLevel(egui::WindowLevel::Normal), VC::InnerSize(self.normal_size), VC::Focus] {
             self.ctx.send_viewport_cmd(c);
         }
+    }
+
+    /// A small window of its own, like the notes.
+    fn helper(&mut self, args: &[&str]) {
+        self.helpers.retain_mut(|c| matches!(c.try_wait(), Ok(None)));
+        match std::env::current_exe().and_then(|e| std::process::Command::new(e).args(args).spawn()) {
+            Ok(c) => self.helpers.push(c),
+            Err(e) => self.fail(format!("cannot open the window: {e}")),
+        }
+    }
+    /// Freezes the picture on the screen and lets the user draw on it, which the recording shows.
+    fn draw(&mut self) {
+        let Rec::Active(a) = &self.rec else { return self.say("Drawing works while you record") };
+        if a.drawing.0.lock().unwrap().as_mut().is_some_and(|c| matches!(c.try_wait(), Ok(None))) {
+            return;
+        }
+        let Some(f) = a.rec.snapshot() else { return };
+        let whole = a.area.is_none_or(|x| self.found.targets.monitors.iter().any(|m| m.area == x));
+        let (slot, area) = (a.drawing.0.clone(), a.area.unwrap_or_default());
+        std::thread::spawn(move || {
+            if let Ok(c) = crate::board::open(&f, area, whole) {
+                *slot.lock().unwrap() = Some(c);
+            }
+        });
     }
 
     /// `here`: stopped from this window, so its appearance at the end can be trimmed off.
@@ -375,7 +456,7 @@ impl App {
         self.job("Finishing the recording", move |_| {
             let good = a.back.filter(|_| here && cfg!(not(windows))).map(|t| (t - 0.4).max(0.5));
             let failed = a.rec.error.lock().unwrap().clone();
-            let r = a.rec.stop(a.mic.as_deref(), a.system.as_deref(), a.camera.as_deref(), good);
+            let r = a.rec.stop(a.mic.as_deref(), a.system.as_deref(), &a.cameras, good);
             Ok(Box::new(move |app: &mut App| {
                 app.rec = Rec::Idle;
                 match r {
@@ -393,8 +474,8 @@ impl App {
         self.unshrink();
         self.job("Discarding", move |_| {
             let dir = a.rec.dir.clone();
-            let _ = a.rec.stop(a.mic.as_deref(), a.system.as_deref(), a.camera.as_deref(), None);
-            for f in ["screen.mkv", "camera.mkv", "mic.wav", "system.wav", "mouse.txt", "keys.txt", "recording.json"] {
+            let _ = a.rec.stop(a.mic.as_deref(), a.system.as_deref(), &a.cameras, None);
+            for f in record::files() {
                 let _ = std::fs::remove_file(dir.join(f));
             }
             let _ = std::fs::remove_dir(&dir);
@@ -420,6 +501,15 @@ impl App {
         let c = d.p.add_clip(id, end);
         if let Some(g) = m.good_until.filter(|g| *g < m.duration) {
             d.p.clips.last_mut().unwrap().src_out = g;
+        }
+        if let Some(s) = self.set.style.clone() {
+            match crate::styles::dir().ok_or("no settings folder".to_string()).and_then(|d| crate::styles::load(&d, &s)) {
+                // The first take dresses the project, later ones only themselves.
+                Ok(s) if end == 0 => s.apply(&mut d.p, 0..1),
+                Ok(s) => s.dress(&mut d.p, end..end + 1),
+                Err(_) => self.set.style = None,
+            }
+            d.p.pointer.show = m.show_mouse;
         }
         if self.set.auto_zoom {
             d.p.zoom_on_clicks(end..end + 1, 1.8);
@@ -467,6 +557,7 @@ impl App {
                 let missing = p.media.iter().filter(|m| m.video.as_ref().or(m.system.as_ref()).is_some_and(|f| !f.exists())).count();
                 let ids: Vec<Id> = p.media.iter().filter(|m| m.mic.is_some()).map(|m| m.id).collect();
                 self.doc = Some(Doc::new(p, file.to_path_buf(), &self.ctx));
+                self.find_scripts();
                 self.page = Page::Edit;
                 self.set.add_recent(file.to_path_buf());
                 ids.into_iter().for_each(|i| self.clean_voice(i));
@@ -601,12 +692,13 @@ impl App {
                 }
                 (Remote::Toggle, Rec::Active(_)) => self.stop_recording(false),
                 (Remote::Toggle, Rec::Countdown(_)) => self.cancel_countdown(),
+                (Remote::Draw, _) => self.draw(),
                 (Remote::Pause, Rec::Active(a)) => a.rec.clock.pause(!a.rec.clock.paused()),
                 _ => {}
             }
         }
         match &mut self.rec {
-            Rec::Countdown(t) if t.elapsed() >= Duration::from_secs(3) => {
+            Rec::Countdown(t) if t.elapsed() >= COUNT => {
                 // Out of the way before the first frame is taken.
                 if cfg!(not(windows)) {
                     self.ctx.send_viewport_cmd(VC::Minimized(true));
@@ -641,7 +733,11 @@ impl App {
                 } else if a.away && a.back.is_none() {
                     a.back = Some(a.rec.clock.now());
                 }
-                if a.rec.error.lock().unwrap().is_some() {
+                let enough = self.set.stop_after.is_some_and(|m| a.rec.clock.now() >= m as f64 * 60.0);
+                if self.set.stop_after.is_some() {
+                    self.ctx.request_repaint_after(Duration::from_millis(250));
+                }
+                if enough || a.rec.error.lock().unwrap().is_some() {
                     self.stop_recording(false);
                 } else if !min {
                     self.ctx.request_repaint_after(Duration::from_millis(100));
@@ -653,6 +749,7 @@ impl App {
             self.set.save();
             self.saved = self.set.clone();
         }
+        self.queue_tick();
         self.voice_tick();
         self.sync_doc();
     }
@@ -661,8 +758,42 @@ impl App {
         self.unshrink();
     }
 
+    /// Finds fonts for letters that the window's own font lacks.
+    fn find_scripts(&mut self) {
+        let Some(d) = &self.doc else { return };
+        let words = d.p.media.iter().filter_map(|m| m.words.as_ref()).flat_map(|w| w.words.iter().flat_map(|w| w.text.chars()));
+        let texts = d.p.overlays.iter().filter_map(|o| if let Kind::Text { text, .. } = &o.kind { Some(text.chars()) } else { None }).flatten();
+        let strange = |c: &char| (0x530..0x2000).contains(&(*c as u32)) || (0x2e80..0xfb00).contains(&(*c as u32));
+        let mut new = vec![];
+        for c in words.chain(texts).chain(d.p.name.chars()).filter(strange) {
+            // All of Chinese and Japanese is one group.
+            let group = if c as u32 >= 0x2e80 && !(0xac00..0xd7b0).contains(&(c as u32)) { 1 } else { c as u32 >> 7 };
+            if self.scripts.1.insert(group) {
+                new.push(c);
+            }
+        }
+        if new.is_empty() {
+            return;
+        }
+        self.job("Choosing fonts", move |_| {
+            let mut f = crate::text::Fonts::new();
+            let found: Vec<_> = new.into_iter().filter_map(|c| f.with(c)).collect();
+            Ok(Box::new(move |a: &mut App| {
+                for (n, d, i) in found {
+                    if !a.scripts.0.iter().any(|s| s.0 == n) {
+                        a.scripts.0.push((n, egui::FontData { index: i, ..egui::FontData::from_owned(d) }));
+                    }
+                }
+                theme::fonts(&a.ctx, &a.scripts.0);
+            }))
+        });
+    }
+
     /// Feed edits to the preview, and group them into undo steps.
     fn sync_doc(&mut self) {
+        if self.doc.as_ref().is_some_and(|d| d.p != d.sent) {
+            self.find_scripts();
+        }
         let Some(d) = &mut self.doc else { return };
         if d.p != d.sent {
             d.sent = d.p.clone();
@@ -708,13 +839,22 @@ impl App {
         } else if self.system.is_none() {
             self.system = Some(Arc::new(Input::open("", true)));
         }
-        let id = if self.found.cameras.iter().any(|c| c.0 == self.set.camera_id) { self.set.camera_id.clone() } else { self.found.cameras.first().map(|c| c.0.clone()).unwrap_or_default() };
-        if !(want && self.set.camera) || id.is_empty() {
-            self.camera = None;
-        } else if self.camera.as_ref().is_none_or(|c| c.0 != id) {
-            self.camera = None;
-            let ctx = self.ctx.clone();
-            self.camera = Some((id.clone(), Arc::new(Camera::open(&id, move || ctx.request_repaint()))));
+        let first = if self.found.cameras.iter().any(|c| c.0 == self.set.camera_id) { Some(self.set.camera_id.clone()) } else { self.found.cameras.first().map(|c| c.0.clone()) };
+        let mut ids: Vec<String> = vec![];
+        for i in first.into_iter().chain(self.set.more_cameras.iter().filter(|i| self.found.cameras.iter().any(|c| c.0 == **i)).cloned()) {
+            if want && self.set.camera && !ids.contains(&i) {
+                ids.push(i);
+            }
+        }
+        if !self.cameras.iter().map(|c| &c.0).eq(&ids) {
+            let mut old = std::mem::take(&mut self.cameras);
+            old.retain(|c| ids.contains(&c.0));
+            self.cam_tex.clear();
+            for id in ids {
+                let c = old.iter().position(|c| c.0 == id).map(|i| old.remove(i));
+                let ctx = self.ctx.clone();
+                self.cameras.push(c.unwrap_or_else(|| (id.clone(), Arc::new(Camera::open(&id, move || ctx.request_repaint())))));
+            }
         }
     }
 
@@ -724,7 +864,7 @@ impl App {
         if hit(Modifiers::COMMAND, Key::O) {
             self.pick_files();
         }
-        if ctx.text_edit_focused() || self.export.is_some() {
+        if ctx.text_edit_focused() || self.export.is_some() || self.show_queue {
             return;
         }
         if self.page == Page::Edit {
@@ -777,6 +917,7 @@ impl App {
                 if self.page == Page::Edit && self.doc.is_some() && ui.button("Close project").on_hover_text("Your work is always saved").clicked() {
                     self.close_project();
                 }
+                self.queue_button(ui);
             });
         });
     }
@@ -827,12 +968,13 @@ impl eframe::App for App {
             Page::Edit => self.edit_page(ui),
         }
         self.export_dialog();
+        self.queue_dialog();
         self.toast();
     }
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
         // Closing the window mid-recording still keeps the recording.
         if let Rec::Active(a) = std::mem::replace(&mut self.rec, Rec::Idle) {
-            let _ = a.rec.stop(a.mic.as_deref(), a.system.as_deref(), a.camera.as_deref(), None);
+            let _ = a.rec.stop(a.mic.as_deref(), a.system.as_deref(), &a.cameras, None);
         }
         if let Some(d) = self.doc.take().filter(|d| !d.p.clips.is_empty()) {
             let _ = d.p.save(&d.file);

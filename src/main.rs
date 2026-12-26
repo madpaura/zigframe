@@ -1,5 +1,6 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 mod audio;
+mod board;
 #[cfg(target_os = "linux")]
 mod bundled;
 mod captions;
@@ -10,6 +11,7 @@ mod keys;
 mod media;
 mod mixer;
 mod mouse;
+mod notes;
 mod paint;
 mod person;
 mod player;
@@ -20,6 +22,7 @@ mod scale;
 mod settings;
 mod sounds;
 mod speech;
+mod styles;
 mod text;
 mod track;
 mod ui;
@@ -33,7 +36,12 @@ fn main() {
     }
     #[cfg(target_os = "linux")]
     bundled::load();
-    if let Err(e) = ui::run(args.first().map(Into::into)) {
+    let r = match args.first().map(|a| a.as_str()) {
+        Some("--board") => board::run(&args[1..]),
+        Some("--notes") => notes::run(),
+        _ => ui::run(args.first().map(Into::into)),
+    };
+    if let Err(e) = r {
         eprintln!("zipreel: {e}");
         rfd::MessageDialog::new().set_title("Zipreel").set_description(&e).set_level(rfd::MessageLevel::Error).show();
         std::process::exit(1);

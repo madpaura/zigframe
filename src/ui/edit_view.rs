@@ -251,6 +251,11 @@ impl App {
         if hit(Key::M) {
             self.add_marker();
         }
+        for (k, end) in [(Key::I, false), (Key::O, true)] {
+            if hit(k) {
+                self.mark(end);
+            }
+        }
         let Some(d) = &mut self.doc else { return };
         if hit(Key::Space) || hit(Key::K) {
             let on = !d.player.playing();
@@ -281,6 +286,17 @@ impl App {
             d.player.seek(t.clamp(0.0, len));
             d.tl.follow = true;
         }
+    }
+    /// Marks where the part to export starts or ends. Marking at the very start or end takes the mark away.
+    fn mark(&mut self, end: bool) {
+        let Some(d) = &mut self.doc else { return };
+        let (t, len) = (d.player.time(), d.p.main_len());
+        let [mut a, mut b] = d.p.part.unwrap_or([0.0, len]);
+        if end { b = t } else { a = t }
+        if b - a < MIN_LEN {
+            (a, b) = if end { (0.0, t) } else { (t, len) };
+        }
+        d.p.part = (b - a > MIN_LEN && (a > 0.01 || b < len - 0.01)).then_some([a, b]);
     }
     fn add_marker(&mut self) {
         let Some(d) = &mut self.doc else { return };
@@ -561,6 +577,7 @@ impl App {
             *v = x as f32;
         };
         let (mut pick_back, mut track) = (false, false);
+        let (mut styled, mut marked) = (None, None);
         match d.sel {
             Sel::Clip(id) => {
                 let Some(i) = d.p.clips.iter().position(|c| c.id == id) else { return d.sel = Sel::None };
@@ -639,6 +656,12 @@ impl App {
                         }
                         slider(ui, "Shadow", &mut c.cam.shadow, 0.0..=1.0, true);
                         ui.checkbox(&mut c.cam.shrink, "Smaller while zoomed in");
+                    }
+                    if c.layout != Layout::Screen && !m.more_cams.is_empty() {
+                        heading(ui, "CAMERA");
+                        let names: Vec<String> = (0..=m.more_cams.len()).map(|i| format!("{}", i + 1)).collect();
+                        choice(ui, &mut c.cam_no, &names.iter().enumerate().map(|(i, n)| (i, n.as_str())).collect::<Vec<_>>());
+                        ui.label(RichText::new("Split the clip to change cameras along the way.").small().color(DIM));
                     }
                     if c.layout != Layout::Screen {
                         slider(ui, "Zoom", &mut c.cam.zoom, 1.0..=3.0, true);
@@ -871,6 +894,8 @@ impl App {
             }
             Sel::None => {
                 ui.label(RichText::new("Video").size(17.0).strong());
+                styled = style_panel(ui, &self.styles, &mut self.new_style, &mut self.set.style);
+                let d = self.doc.as_mut().unwrap();
                 heading(ui, "SHAPE");
                 for (a, l) in Aspect::ALL {
                     ui.radio_value(&mut d.p.aspect, a, l);
@@ -933,6 +958,25 @@ impl App {
                 if l.frame == Frame::Browser {
                     ui.add(egui::TextEdit::singleline(&mut l.address).hint_text("Address to show").desired_width(f32::INFINITY));
                 }
+                heading(ui, "PART TO EXPORT");
+                let mut mark = None;
+                ui.horizontal(|ui| {
+                    for (end, n, k) in [(false, "Start here", "I"), (true, "End here", "O")] {
+                        if ui.button(n).on_hover_text(format!("At the playhead. Key: {k}")).clicked() {
+                            mark = Some(end);
+                        }
+                    }
+                });
+                if let Some([a, b]) = d.p.part {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(format!("{} to {}", clock(a), clock(b))).color(DIM));
+                        if ui.small_button("Everything").clicked() {
+                            d.p.part = None;
+                        }
+                    });
+                }
+                marked = mark;
+                let l = &mut d.p.look;
                 heading(ui, "MOTION");
                 ui.checkbox(&mut l.motion_blur, "Motion blur").on_hover_text("Smears fast moves like a film camera. Exports take longer where something moves.");
                 if !d.p.markers.is_empty() {
@@ -958,8 +1002,38 @@ impl App {
                 }
             }
         }
+        if let Some(end) = marked {
+            self.mark(end);
+        }
+        if let Some(s) = styled {
+            self.style(s);
+        }
         if pick_back {
             self.pick_picture(|p, f| p.look.picture = Some(f));
+        }
+    }
+    fn style(&mut self, act: StyleAct) {
+        use crate::styles;
+        let (Some(dir), Some(d)) = (styles::dir(), &mut self.doc) else { return };
+        let r = match act {
+            StyleAct::Use(n) => styles::load(&dir, &n).map(|s| {
+                let all = 0..d.p.clips.len();
+                s.apply(&mut d.p, all);
+                format!("{n} is on. Undo takes it off again")
+            }),
+            StyleAct::Save(n, items) => styles::Style::of(&d.p, None, items).save(&dir, &n).map(|_| format!("Saved as {n}")),
+            StyleAct::Delete(n) => {
+                styles::delete(&dir, &n);
+                if self.set.style.as_ref() == Some(&n) {
+                    self.set.style = None;
+                }
+                Ok(format!("{n} deleted"))
+            }
+        };
+        self.styles = styles::list(&dir);
+        match r {
+            Ok(s) => self.say(s),
+            Err(e) => self.fail(e),
         }
     }
     fn pick_picture(&mut self, set: fn(&mut Project, PathBuf)) {
@@ -1191,4 +1265,67 @@ pub(super) fn text_look(ui: &mut Ui, l: &mut TextLook, backing: &mut bool, fonts
         choice(ui, &mut l.anim, &[(Anim::None, "None"), (Anim::Fade, "Fade"), (Anim::Slide, "Slide")]);
         choice(ui, &mut l.anim, &[(Anim::Pop, "Pop"), (Anim::Type, "Typing"), (Anim::Words, "Words")]);
     }
+}
+
+enum StyleAct {
+    Use(String),
+    Save(String, bool),
+    Delete(String),
+}
+/// Saved styles: use one, keep this one, or choose one for new recordings.
+fn style_panel(ui: &mut Ui, own: &[String], new: &mut Option<(String, bool)>, always: &mut Option<String>) -> Option<StyleAct> {
+    use crate::styles;
+    let mut act = None;
+    heading(ui, "STYLE");
+    ui.horizontal(|ui| {
+        egui::ComboBox::from_id_salt("style").selected_text("Use a style").width(150.0).show_ui(ui, |ui| {
+            for n in own.iter().map(|s| s.as_str()).chain(styles::READY.into_iter().filter(|r| !own.iter().any(|o| o == r))) {
+                if ui.selectable_label(false, n).clicked() {
+                    act = Some(StyleAct::Use(n.into()));
+                }
+            }
+        });
+        if ui.button("Save this").on_hover_text("Keep this look, sound and layout for other videos").clicked() {
+            *new = Some((String::new(), false));
+        }
+    });
+    if let Some((name, items)) = new {
+        ui.add(egui::TextEdit::singleline(name).hint_text("Name, like My channel").desired_width(f32::INFINITY));
+        ui.checkbox(items, "With texts, pictures and shapes").on_hover_text("For a logo, an intro title or an ending that every video has");
+        let n = styles::tidy(name);
+        let old = own.contains(&n);
+        let mut done = false;
+        ui.horizontal(|ui| {
+            if ui.add_enabled(!n.is_empty(), egui::Button::new(if old { "Replace" } else { "Save" })).clicked() {
+                act = Some(StyleAct::Save(n, *items));
+                done = true;
+            }
+            done |= ui.button("Cancel").clicked();
+        });
+        if done {
+            *new = None;
+        }
+    }
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("New recordings").small().color(DIM));
+        egui::ComboBox::from_id_salt("always").selected_text(always.as_deref().unwrap_or("Plain")).width(110.0).show_ui(ui, |ui| {
+            ui.selectable_value(always, None, "Plain");
+            for n in own.iter().map(|s| s.as_str()).chain(styles::READY) {
+                ui.selectable_value(always, Some(n.to_string()), n);
+            }
+        });
+    });
+    if !own.is_empty() {
+        egui::CollapsingHeader::new(RichText::new("Delete styles").small().color(DIM)).show(ui, |ui| {
+            for n in own {
+                ui.horizontal(|ui| {
+                    if ui.small_button("Delete").clicked() {
+                        act = Some(StyleAct::Delete(n.clone()));
+                    }
+                    ui.label(n);
+                });
+            }
+        });
+    }
+    act
 }

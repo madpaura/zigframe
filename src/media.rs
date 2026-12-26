@@ -261,6 +261,13 @@ pub fn list_devices(format: &str) -> Vec<(bool, String, String)> {
     s.lines().filter_map(|l| { let mut p = l.split('\t'); Some((p.next()? == "V", p.next()?.into(), p.next()?.into())) }).collect()
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize, Default)]
+pub enum Format {
+    #[default]
+    H264,
+    Hevc,
+    Av1,
+}
 #[derive(Clone, Debug, PartialEq)]
 pub struct Codec {
     pub name: &'static str,
@@ -269,10 +276,29 @@ pub struct Codec {
 }
 impl Codec {
     pub fn cpu() -> Self {
-        Codec { name: "libx264", device: String::new(), label: "CPU (x264)" }
+        Self::cpu_for(Format::H264)
+    }
+    pub fn cpu_for(f: Format) -> Self {
+        let (name, label) = match f {
+            Format::H264 => ("libx264", "CPU (x264)"),
+            Format::Hevc => ("libx265", "CPU (x265)"),
+            Format::Av1 => ("libsvtav1", "CPU (SVT-AV1)"),
+        };
+        Codec { name, device: String::new(), label }
     }
     pub fn is_gpu(&self) -> bool {
-        self.name != "libx264"
+        !self.name.starts_with("lib")
+    }
+    pub fn format(&self) -> Format {
+        match self.name {
+            n if n.contains("av1") => Format::Av1,
+            n if n.contains("hevc") || n.contains("265") => Format::Hevc,
+            _ => Format::H264,
+        }
+    }
+    /// The first of `gpu` that writes this format.
+    pub fn best(gpu: &[Codec], f: Format) -> Option<Codec> {
+        gpu.iter().find(|c| c.format() == f).cloned()
     }
 }
 
@@ -329,25 +355,26 @@ pub fn extract_audio(input: &Path, wav: &Path, progress: &mut dyn FnMut(f64) -> 
     if r < 0 { Err(e.msg()) } else { Ok(()) }
 }
 
-fn candidates() -> Vec<Codec> {
-    let mut v = vec![Codec { name: "h264_nvenc", device: String::new(), label: "NVIDIA GPU" }];
-    #[cfg(windows)]
-    {
-        v.push(Codec { name: "h264_amf", device: String::new(), label: "AMD GPU" });
-        v.push(Codec { name: "h264_mf", device: String::new(), label: "Built-in GPU" });
-    }
+/// Every GPU encoder this system could have. H.264 comes first, because recording needs it.
+pub fn candidates() -> Vec<Codec> {
+    #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
+    let mut cards: Vec<String> = vec![];
     #[cfg(target_os = "linux")]
     {
         // The libva trampolines abort if the library is missing, so check first.
         let have = |n: &CStr| unsafe { !libc::dlopen(n.as_ptr(), libc::RTLD_LAZY).is_null() };
         if have(c"libva.so.2") && have(c"libva-drm.so.2") {
-            for i in 128..132 {
-                let d = format!("/dev/dri/renderD{i}");
-                if Path::new(&d).exists() {
-                    v.push(Codec { name: "h264_vaapi", device: d, label: "Built-in GPU" });
-                }
-            }
+            cards = (128..132).map(|i| format!("/dev/dri/renderD{i}")).filter(|d| Path::new(d).exists()).collect();
         }
+    }
+    let mut v = vec![];
+    for n in [["h264_nvenc", "h264_amf", "h264_mf", "h264_vaapi"], ["hevc_nvenc", "hevc_amf", "hevc_mf", "hevc_vaapi"], ["av1_nvenc", "av1_amf", "av1_mf", "av1_vaapi"]] {
+        v.push(Codec { name: n[0], device: String::new(), label: "NVIDIA GPU" });
+        if cfg!(windows) {
+            v.push(Codec { name: n[1], device: String::new(), label: "AMD GPU" });
+            v.push(Codec { name: n[2], device: String::new(), label: "Built-in GPU" });
+        }
+        v.extend(cards.iter().map(|d| Codec { name: n[3], device: d.clone(), label: "Built-in GPU" }));
     }
     v
 }

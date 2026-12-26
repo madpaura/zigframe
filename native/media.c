@@ -27,6 +27,12 @@ static void set_err(char *err, int len, const char *what, int code) {
 void zr_init(void) {
     av_log_set_level(AV_LOG_FATAL);
     avdevice_register_all();
+    // The AV1 encoder prints its settings unless told not to.
+#ifdef _WIN32
+    _putenv("SVT_LOG=1");
+#else
+    setenv("SVT_LOG", "1", 0);
+#endif
 }
 
 /* ------------------------------------------------------------------ decode */
@@ -355,7 +361,8 @@ ZrEnc *zr_enc_open(const char *path, const ZrEncOpts *o, char *err, int errlen) 
     int r = 0; const char *what = "encoder setup failed"; AVDictionary *opt = NULL;
     ZrEnc *e = av_mallocz(sizeof *e);
     const AVCodec *c = avcodec_find_encoder_by_name(o->codec);
-    int vaapi = !strcmp(o->codec, "h264_vaapi");
+    #define IS(x) (strstr(o->codec, x) != NULL)
+    int vaapi = IS("_vaapi"), hevc = IS("hevc") || IS("265"), av1 = IS("av1");
     if (!c) { what = "encoder not available"; goto fail; }
     if ((r = avformat_alloc_output_context2(&e->fmt, NULL, NULL, path)) < 0) goto fail;
 
@@ -375,6 +382,10 @@ ZrEnc *zr_enc_open(const char *path, const ZrEncOpts *o, char *err, int errlen) 
     int64_t br = (int64_t)((double)o->width * o->height * o->fps * 0.10);
     char num[16], gnum[16];
     snprintf(num, sizeof num, "%d", crf); snprintf(gnum, sizeof gnum, "%d", gq);
+    // The same look has another number in every format; some GPUs count AV1 from 0 to 255.
+    if (hevc) { snprintf(num, sizeof num, "%d", crf + 3); gq += 1; }
+    if (av1) { snprintf(num, sizeof num, "%d", crf * 3 / 2); gq = IS("_nvenc") ? gq * 4 / 3 : gq * 5; }
+    if (hevc || av1) snprintf(gnum, sizeof gnum, "%d", gq);
     if (cap > 0) {
         e->v->bit_rate = cap; e->v->rc_max_rate = cap * 2; e->v->rc_buffer_size = (int)FFMIN(cap * 3, INT32_MAX);
     }
@@ -387,7 +398,21 @@ ZrEnc *zr_enc_open(const char *path, const ZrEncOpts *o, char *err, int errlen) 
         else av_dict_set(&opt, "crf", num, 0);
         // Slice threads keep nothing back, so a sparse recording still reaches the disk at once.
         if (o->realtime) av_dict_set(&opt, "x264-params", "scenecut=0:rc-lookahead=0:sync-lookahead=0:sliced-threads=1", 0);
-    } else if (!strcmp(o->codec, "h264_nvenc")) {
+    } else if (!strcmp(o->codec, "libx265")) {
+        e->v->pix_fmt = AV_PIX_FMT_YUV420P;
+        static const char *pre[] = {"superfast", "veryfast", "fast"};
+        av_dict_set(&opt, "preset", pre[q], 0);
+        if (cap <= 0) av_dict_set(&opt, "crf", num, 0);
+        av_dict_set(&opt, "x265-params", "log-level=error:open-gop=0", 0);
+    } else if (!strcmp(o->codec, "libsvtav1")) {
+        e->v->pix_fmt = AV_PIX_FMT_YUV420P;
+        static const char *pre[] = {"11", "9", "7"};
+        av_dict_set(&opt, "preset", pre[q], 0);
+        if (cap > 0) { e->v->rc_max_rate = 0; e->v->rc_buffer_size = 0; }
+        else av_dict_set(&opt, "crf", num, 0);
+        // scm: made for text and flat colours.
+        av_dict_set(&opt, "svtav1-params", "tune=2:scm=1", 0);
+    } else if (IS("_nvenc")) {
         e->v->pix_fmt = AV_PIX_FMT_YUV420P;
         static const char *pre[] = {"p2", "p4", "p6"};
         av_dict_set(&opt, "preset", o->realtime ? "p1" : pre[q], 0);
@@ -397,20 +422,20 @@ ZrEnc *zr_enc_open(const char *path, const ZrEncOpts *o, char *err, int errlen) 
             av_dict_set(&opt, "cq", gnum, 0);
             e->v->bit_rate = 0; e->v->rc_max_rate = br * 4; e->v->rc_buffer_size = (int)FFMIN(br * 8, INT32_MAX);
         }
-    } else if (!strcmp(o->codec, "h264_amf")) {
+    } else if (IS("_amf")) {
         e->v->pix_fmt = AV_PIX_FMT_NV12;
         av_dict_set(&opt, "usage", o->realtime ? "lowlatency_high_quality" : "transcoding", 0);
         av_dict_set(&opt, "quality", o->realtime || q == 0 ? "speed" : q == 1 ? "balanced" : "quality", 0);
         av_dict_set(&opt, "rc", cap > 0 ? "vbr_peak" : "cqp", 0);
         if (cap <= 0) { av_dict_set(&opt, "qp_i", gnum, 0); av_dict_set(&opt, "qp_p", gnum, 0); }
         e->v->max_b_frames = 0;
-    } else if (!strcmp(o->codec, "h264_mf")) {
+    } else if (IS("_mf")) {
         e->v->pix_fmt = AV_PIX_FMT_NV12;
         av_dict_set(&opt, "hw_encoding", "1", 0);
         av_dict_set(&opt, "rate_control", "u_vbr", 0);
         av_dict_set(&opt, "scenario", o->realtime ? "display_remoting" : "archive", 0);
         // No constant-quality mode here: turn the number into a rate, halving every 6 steps.
-        if (cap <= 0) e->v->bit_rate = (int64_t)(br * 1.5 * pow(2.0, (18 - crf) / 6.0));
+        if (cap <= 0) e->v->bit_rate = (int64_t)(br * (av1 || hevc ? 1.0 : 1.5) * pow(2.0, (18 - crf) / 6.0));
         e->v->max_b_frames = 0;
     } else if (vaapi) {
         what = "GPU encoder not available";
@@ -430,6 +455,8 @@ ZrEnc *zr_enc_open(const char *path, const ZrEncOpts *o, char *err, int errlen) 
     av_dict_free(&opt);
     e->vs = avformat_new_stream(e->fmt, NULL);
     avcodec_parameters_from_context(e->vs->codecpar, e->v);
+    // Apple players only know HEVC under this name.
+    if (hevc && !strcmp(e->fmt->oformat->name, "mp4")) e->vs->codecpar->codec_tag = MKTAG('h', 'v', 'c', '1');
     e->vs->time_base = e->v->time_base; e->vs->avg_frame_rate = e->v->framerate;
 
     if (o->audio) {

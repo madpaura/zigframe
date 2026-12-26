@@ -45,6 +45,9 @@ pub struct Media {
     pub video: Option<PathBuf>,
     pub size: (u32, u32),
     pub camera: Option<PathBuf>,
+    /// Other cameras of the same recording.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub more_cams: Vec<PathBuf>,
     /// The pointer's path, when the picture does not show the pointer itself.
     #[serde(default)]
     pub mouse: Option<PathBuf>,
@@ -61,6 +64,13 @@ pub struct Media {
     /// What was said, once someone asked for it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub words: Option<Arc<Transcript>>,
+}
+
+impl Media {
+    /// Camera number `n`, or the first one when there are fewer.
+    pub fn cam(&self, n: usize) -> Option<&PathBuf> {
+        n.checked_sub(1).and_then(|n| self.more_cams.get(n)).or(self.camera.as_ref())
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Default)]
@@ -162,6 +172,8 @@ pub struct Clip {
     pub cam_size: f64,
     pub cam_shape: Shape,
     pub cam: CamStyle,
+    /// Which camera, from 0.
+    pub cam_no: usize,
     pub fade_in: f64,
     pub fade_out: f64,
     /// Speed at the end when it changes along the way, or 0.
@@ -172,7 +184,7 @@ pub struct Clip {
 }
 impl Default for Clip {
     fn default() -> Self {
-        Clip { id: 0, media: 0, src_in: 0.0, src_out: 0.0, speed: 1.0, volume: 1.0, muted: false, layout: Layout::ScreenCam, fill: false, crop: [0.0; 4], cam_pos: (0.89, 0.81), cam_size: 0.3, cam_shape: Shape::Circle, cam: CamStyle::default(), fade_in: 0.0, fade_out: 0.0, ramp: 0.0, join: Join::Cut, join_len: 0.6, tune: Tune::default() }
+        Clip { id: 0, media: 0, src_in: 0.0, src_out: 0.0, speed: 1.0, volume: 1.0, muted: false, layout: Layout::ScreenCam, fill: false, crop: [0.0; 4], cam_pos: (0.89, 0.81), cam_size: 0.3, cam_shape: Shape::Circle, cam: CamStyle::default(), cam_no: 0, fade_in: 0.0, fade_out: 0.0, ramp: 0.0, join: Join::Cut, join_len: 0.6, tune: Tune::default() }
     }
 }
 impl Clip {
@@ -629,6 +641,9 @@ pub struct Project {
     pub clips: Vec<Clip>,
     pub overlays: Vec<Overlay>,
     pub markers: Vec<Marker>,
+    /// The part to export, when it is not everything.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub part: Option<[f64; 2]>,
     pub next_id: Id,
 }
 
@@ -694,6 +709,11 @@ impl Project {
                 m.t += d;
             }
         }
+        for m in self.part.iter_mut().flatten() {
+            if *m > t + 1e-6 {
+                *m += d;
+            }
+        }
     }
     /// Timeline material between a and b is gone: overlays inside go, later ones move up.
     pub fn close_gap(&mut self, a: f64, b: f64) {
@@ -717,6 +737,7 @@ impl Project {
             m.t = map(m.t);
             keep
         });
+        self.part = self.part.map(|p| p.map(map)).filter(|p| p[1] - p[0] > MIN_LEN);
     }
     /// Split the main track at t. Returns false at an existing edge.
     pub fn split(&mut self, t: f64) -> bool {
@@ -848,6 +869,7 @@ impl Project {
             video: Some(dir.join("screen.mkv")),
             size: (m.width, m.height),
             camera: f("camera.mkv", m.camera.is_some()),
+            more_cams: (1..=m.more_cameras).map(|i| dir.join(crate::record::camera_file(i))).collect(),
             mouse: f("mouse.txt", m.mouse),
             keys: f("keys.txt", m.keys),
             mic_dry: None,
@@ -861,7 +883,7 @@ impl Project {
     /// Imports any video, picture or sound file. Sound is unpacked into `cache` once.
     pub fn import(&mut self, path: &Path, cache: &Path, progress: &mut dyn FnMut(f64) -> bool) -> Res<Id> {
         let i = media::probe(path)?;
-        let mut m = Media { id: 0, name: path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), duration: i.duration, still: i.is_still, video: None, size: (i.width, i.height), camera: None, mouse: None, keys: None, mic_dry: None, mic: None, mic_clean: None, system: None, words: None };
+        let mut m = Media { id: 0, name: path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), duration: i.duration, still: i.is_still, video: None, size: (i.width, i.height), camera: None, more_cams: vec![], mouse: None, keys: None, mic_dry: None, mic: None, mic_clean: None, system: None, words: None };
         if i.width > 0 {
             m.video = Some(path.to_path_buf());
         }
@@ -894,7 +916,7 @@ impl Project {
 
     fn paths(&mut self, mut f: impl FnMut(&mut PathBuf)) {
         for m in &mut self.media {
-            for p in [&mut m.video, &mut m.camera, &mut m.mouse, &mut m.keys, &mut m.mic_dry, &mut m.mic, &mut m.mic_clean, &mut m.system].into_iter().flatten() {
+            for p in [&mut m.video, &mut m.camera, &mut m.mouse, &mut m.keys, &mut m.mic_dry, &mut m.mic, &mut m.mic_clean, &mut m.system].into_iter().flatten().chain(&mut m.more_cams) {
                 f(p);
             }
         }
@@ -950,7 +972,7 @@ mod tests {
     use super::*;
     fn demo() -> Project {
         let mut p = Project::new("t");
-        p.media.push(Media { id: 1, name: "a".into(), duration: 10.0, still: false, video: Some("a.mkv".into()), size: (1920, 1080), mouse: None, keys: None, mic_dry: None, camera: None, mic: None, mic_clean: None, system: None, words: None });
+        p.media.push(Media { id: 1, name: "a".into(), duration: 10.0, still: false, video: Some("a.mkv".into()), size: (1920, 1080), more_cams: vec![], mouse: None, keys: None, mic_dry: None, camera: None, mic: None, mic_clean: None, system: None, words: None });
         p.next_id = 1;
         p.add_clip(1, 0);
         p

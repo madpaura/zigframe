@@ -63,7 +63,7 @@ impl App {
                 if ui.add_sized([ui.available_width(), 46.0], b).clicked() {
                     self.begin();
                 }
-                let hint = if self.keys_ok { "Ctrl+Alt+R starts and stops, Ctrl+Alt+P pauses" } else { "" };
+                let hint = if self.keys_ok { "Ctrl+Alt+R starts and stops, P pauses, A draws" } else { "" };
                 ui.vertical_centered(|ui| ui.label(RichText::new(hint).small().color(DIM)));
             });
             egui::ScrollArea::vertical().show(ui, |ui| self.record_options(ui));
@@ -172,7 +172,32 @@ impl App {
                     }
                 });
             }
-            err(ui, self.camera.as_ref().and_then(|c| c.1.error.lock().unwrap().clone()));
+            let mut gone = None;
+            for (k, id) in self.set.more_cameras.iter_mut().enumerate() {
+                ui.horizontal(|ui| {
+                    let cur = c.iter().find(|x| x.0 == *id).map(|x| x.1.as_str()).unwrap_or("Not connected");
+                    egui::ComboBox::from_id_salt(("cam", k)).width(ui.available_width() - 62.0).selected_text(cur).truncate().show_ui(ui, |ui| {
+                        for x in c {
+                            ui.selectable_value(id, x.0.clone(), &x.1);
+                        }
+                    });
+                    if ui.small_button("x").clicked() {
+                        gone = Some(k);
+                    }
+                });
+            }
+            if let Some(k) = gone {
+                self.set.more_cameras.remove(k);
+            }
+            let free = c.iter().find(|x| !self.cameras.iter().any(|y| y.0 == x.0) && !self.set.more_cameras.contains(&x.0)).map(|x| x.0.clone());
+            if let Some(id) = free.filter(|_| !self.cameras.is_empty()) {
+                if ui.small_button("Add another camera").on_hover_text("Both record at the same time. Choose between them in the editor.").clicked() {
+                    self.set.more_cameras.push(id);
+                }
+            }
+            for x in &self.cameras {
+                err(ui, x.1.error.lock().unwrap().clone());
+            }
         }
         ui.separator();
         heading(ui, "OPTIONS");
@@ -187,7 +212,41 @@ impl App {
         if !self.found.targets.system_picker {
             ui.checkbox(&mut self.set.countdown, "3 second countdown");
         }
-        let gpu = self.gpu.lock().unwrap().as_ref().map(|v| v.first().map(|c| c.label));
+        heading(ui, "TIMER");
+        let mut at = self.set.start_at.is_some();
+        ui.horizontal(|ui| {
+            if ui.checkbox(&mut at, "Start at").changed() {
+                use chrono::Timelike;
+                let n = chrono::Local::now();
+                // The next full five minutes.
+                self.set.start_at = at.then(|| ((n.hour() * 60 + n.minute()) / 5 + 1) * 5 % 1440);
+            }
+            if let Some(m) = &mut self.set.start_at {
+                let (mut h, mut min) = (*m / 60, *m % 60);
+                ui.add(egui::DragValue::new(&mut h).range(0..=23).speed(0.1).custom_formatter(|v, _| format!("{v:02.0}")));
+                ui.label(":");
+                ui.add(egui::DragValue::new(&mut min).range(0..=59).speed(0.2).custom_formatter(|v, _| format!("{v:02.0}")));
+                *m = h * 60 + min;
+            }
+        });
+        ui.horizontal(|ui| {
+            let mut on = self.set.stop_after.is_some();
+            if ui.checkbox(&mut on, "Stop after").changed() {
+                self.set.stop_after = on.then_some(10);
+            }
+            if let Some(m) = &mut self.set.stop_after {
+                ui.add(egui::DragValue::new(m).range(1..=1440).speed(0.2).suffix(" min"));
+            }
+        });
+        heading(ui, "NOTES");
+        ui.horizontal(|ui| {
+            if ui.button("Open my notes").clicked() {
+                self.helper(&["--notes"]);
+            }
+        });
+        ui.label(RichText::new(if cfg!(windows) { "A window for your script. It does not show up in the recording." } else { "A window for your script. Linux cannot hide a window from recordings, so keep it on another screen or outside the area." }).small().color(DIM));
+        ui.add_space(4.0);
+        let gpu = self.gpu.lock().unwrap().as_ref().map(|v| Codec::best(v, media::Format::H264).map(|c| c.label));
         match gpu {
             None => drop(ui.label(RichText::new("Checking your graphics chip…").small().color(DIM))),
             Some(Some(l)) => drop(ui.checkbox(&mut self.set.gpu, format!("Encode on the {l}"))),
@@ -239,23 +298,23 @@ impl App {
         } else {
             p.text(r.center(), egui::Align2::CENTER_CENTER, "Press Start, then pick what to share", egui::FontId::proportional(15.0), DIM);
         }
-        if let Some(c) = &self.camera {
+        for (n, c) in self.cameras.iter().enumerate() {
             if let Some(f) = c.1.latest.lock().unwrap().take() {
                 let i = image(&f);
-                match &mut self.cam_tex {
-                    Some(t) => t.set(i, TextureOptions::LINEAR),
-                    None => self.cam_tex = Some(ui.ctx().load_texture("cam", i, TextureOptions::LINEAR)),
+                let have = self.cam_tex.len();
+                if n < have {
+                    self.cam_tex[n].set(i, TextureOptions::LINEAR);
+                } else if n == have {
+                    self.cam_tex.push(ui.ctx().load_texture("cam", i, TextureOptions::LINEAR));
                 }
             }
-            if let Some(t) = &self.cam_tex {
+            if let Some(t) = self.cam_tex.get(n) {
                 let s = t.resolution_vec2();
-                let d = pic.height() * 0.3;
-                let b = Rect::from_center_size(pic.right_bottom() - vec2(d * 0.65, d * 0.65), vec2(d, d));
+                let d = pic.height() * if n == 0 { 0.3 } else { 0.2 };
+                let b = Rect::from_center_size(pic.right_bottom() - vec2(pic.height() * (0.195 + 0.27 * n as f32), pic.height() * 0.045 + d / 2.0), vec2(d, d));
                 let m = (1.0 - s.y / s.x) / 2.0;
                 egui::Image::new((t.id(), s)).uv(Rect::from_min_max(pos2(m, 0.0), pos2(1.0 - m, 1.0))).corner_radius((d / 2.0).min(255.0) as u8).paint_at(ui, b);
             }
-        } else {
-            self.cam_tex = None;
         }
     }
 
@@ -324,8 +383,9 @@ impl App {
             ui.add_space(6.0);
             match &self.rec {
                 Rec::Countdown(t) => {
-                    let left = 3 - (t.elapsed().as_secs() as i32).min(3);
-                    ui.label(RichText::new(format!("Recording in {}", left.max(1))).size(20.0).strong());
+                    let left = (*t + COUNT).saturating_duration_since(Instant::now()).as_secs_f64().ceil().max(1.0);
+                    let left = if left > 59.0 { clock(left) } else { format!("{left:.0}") };
+                    ui.label(RichText::new(format!("Recording in {left}")).size(20.0).strong());
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.button("Cancel").clicked() {
                             act = 4;
@@ -347,6 +407,9 @@ impl App {
                         }
                         if ui.button(if paused { "Resume" } else { "Pause" }).clicked() {
                             act = 2;
+                        }
+                        if ui.button("Draw").on_hover_text("Freezes the picture so that you can draw on it (Ctrl+Alt+A)").clicked() {
+                            act = 5;
                         }
                         ui.menu_button("Discard", |ui| {
                             if ui.button("Delete this recording").clicked() {
@@ -371,6 +434,21 @@ impl App {
             (2, Rec::Active(a)) => a.rec.clock.pause(!a.rec.clock.paused()),
             (3, _) => self.discard_recording(),
             (4, _) => self.cancel_countdown(),
+            (5, _) => {
+                // This window must not be in the frozen picture.
+                if cfg!(not(windows)) {
+                    ui.ctx().send_viewport_cmd(VC::Minimized(true));
+                    let ctx = self.ctx.clone();
+                    let tx = self.later.clone();
+                    std::thread::spawn(move || {
+                        std::thread::sleep(Duration::from_millis(400));
+                        let _ = tx.send(Remote::Draw);
+                        ctx.request_repaint();
+                    });
+                } else {
+                    self.draw();
+                }
+            }
             _ => {}
         }
     }

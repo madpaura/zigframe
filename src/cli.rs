@@ -1,5 +1,6 @@
 //! Command line entry points, also used for automated checks.
 use crate::{audio, capture, export, media, project::*, record, wave};
+use crate::media::Format;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -39,7 +40,7 @@ pub fn run(args: &[String]) -> Option<i32> {
         "listen" => listen(&args[1..]),
         "still" => still(&args[1..]),
         #[cfg(target_os = "linux")]
-        c @ ("toggle" | "pause") => send_remote(c),
+        c @ ("toggle" | "pause" | "draw") => send_remote(c),
         #[cfg(target_os = "linux")]
         "install" => install(),
         "--version" | "-V" => {
@@ -47,7 +48,7 @@ pub fn run(args: &[String]) -> Option<i32> {
             Ok(())
         }
         "--help" | "-h" | "help" => {
-            println!("zipreel [project or video]        open the app\nzipreel toggle | pause            start/stop or pause the running app (bind these to a desktop shortcut)\nzipreel install                   add Zipreel to your app menu (Linux)\nzipreel devices                   list screens, cameras, microphones and encoders\nzipreel record --seconds N [--out DIR] [--fps 30|60] [--region X,Y,W,H] [--mic] [--system] [--camera] [--cpu]\nzipreel new PROJECT FILE|RECORDING...   start a project from files\nzipreel export PROJECT OUT.mp4 [--height 1080] [--fps N] [--quality 0-100] [--effort 0-2] [--max-mb N] [--cpu]\nzipreel zoom-clicks PROJECT [SCALE]     zoom in wherever the mouse was clicked\nzipreel captions PROJECT OUT.srt [--lang en] [--translate]   write down the words and save subtitles\nzipreel follow-blurs PROJECT   keep every blur on what it covers\nzipreel still PROJECT SECONDS OUT.png");
+            println!("zipreel [project or video]        open the app\nzipreel toggle | pause | draw     start or stop, pause, or draw on the picture in the running app (bind these to a desktop shortcut)\nzipreel install                   add Zipreel to your app menu (Linux)\nzipreel devices                   list screens, cameras, microphones and encoders\nzipreel record --seconds N [--out DIR] [--fps 30|60] [--region X,Y,W,H] [--mic] [--system] [--camera | --cameras N] [--keys] [--cpu]\nzipreel new PROJECT FILE|RECORDING...   start a project from files\nzipreel export PROJECT OUT.mp4 [--height 1080] [--fps N] [--quality 0-100] [--effort 0-2] [--max-mb N] [--format h264|hevc|av1] [--from S] [--to S] [--srt] [--cpu]\nzipreel zoom-clicks PROJECT [SCALE]     zoom in wherever the mouse was clicked\nzipreel captions PROJECT OUT.srt [--lang en] [--translate]   write down the words and save subtitles\nzipreel follow-blurs PROJECT   keep every blur on what it covers\nzipreel still PROJECT SECONDS OUT.png");
             Ok(())
         }
         _ => return None,
@@ -127,13 +128,14 @@ fn record(args: &[String]) -> media::Res<()> {
         }
         None => t.monitors.first().map(|m| m.area).unwrap_or_default(),
     };
-    let codec = if has(args, "--cpu") { media::Codec::cpu() } else { media::working_gpu_encoders().into_iter().next().unwrap_or(media::Codec::cpu()) };
+    let codec = if has(args, "--cpu") { media::Codec::cpu() } else { media::Codec::best(&media::working_gpu_encoders(), Format::H264).unwrap_or(media::Codec::cpu()) };
     let mic = has(args, "--mic").then(|| audio::Input::open(opt(args, "--mic-device").unwrap_or(""), false));
     let sys = has(args, "--system").then(|| audio::Input::open("", true));
-    let cam = has(args, "--camera").then(|| capture::cameras().first().map(|c| record::Camera::open(&c.0, || {}))).flatten();
+    let n = opt(args, "--cameras").and_then(|n| n.parse().ok()).unwrap_or(has(args, "--camera") as usize);
+    let cams: Vec<_> = capture::cameras().iter().take(n).map(|c| std::sync::Arc::new(record::Camera::open(&c.0, || {}))).collect();
     let dir = opt(args, "--out").map(PathBuf::from).unwrap_or_else(|| record::new_dir(&std::env::temp_dir(), "Recording"));
     let setup = record::Setup { dir, area, monitors: t.monitors, keys: has(args, "--keys"), fps: opt(args, "--fps").and_then(|s| s.parse().ok()).unwrap_or(60), cursor: true, codec, portal_token: None };
-    let r = record::Recording::start(setup, mic.as_ref(), sys.as_ref(), cam.as_ref())?;
+    let r = record::Recording::start(setup, mic.as_ref(), sys.as_ref(), &cams)?;
     println!("recording to {} with {}", r.dir.display(), r.codec.label);
     let pause = opt(args, "--pause-at").and_then(|s| s.parse::<f64>().ok());
     let mut paused = false;
@@ -147,7 +149,7 @@ fn record(args: &[String]) -> media::Res<()> {
         }
     }
     let (stats, dir, err) = (r.stats.clone(), r.dir.clone(), r.error.lock().unwrap().clone());
-    let m = r.stop(mic.as_ref(), sys.as_ref(), cam.as_ref(), None)?;
+    let m = r.stop(mic.as_ref(), sys.as_ref(), &cams, None)?;
     for (n, i) in [("mic", &mic), ("system", &sys)] {
         if let Some(e) = i.as_ref().and_then(|i| i.error()) {
             println!("{n}: {e}");
@@ -195,10 +197,20 @@ fn export(args: &[String]) -> media::Res<()> {
     let [file, out, ..] = args else { return Err("usage: zipreel export PROJECT OUT.mp4".into()) };
     let p = Project::load(PathBuf::from(file).as_path())?;
     let num = |n: &str, d: usize| opt(args, n).and_then(|s| s.parse().ok()).unwrap_or(d);
-    let codec = if has(args, "--cpu") { media::Codec::cpu() } else { media::working_gpu_encoders().into_iter().next().unwrap_or(media::Codec::cpu()) };
-    let s = export::Settings { path: out.into(), size: p.aspect.size(num("--height", 1080)), fps: num("--fps", p.fps as usize) as u32, quality: num("--quality", 80).min(100) as u8, effort: num("--effort", 1).min(2) as u8, limit: opt(args, "--max-mb").and_then(|s| s.parse().ok()), codec };
+    let format = match opt(args, "--format") {
+        None | Some("h264") => Format::H264,
+        Some("hevc") => Format::Hevc,
+        Some("av1") => Format::Av1,
+        Some(f) => return Err(format!("unknown format {f}: choose h264, hevc or av1")),
+    };
+    let codec = Some(()).filter(|_| !has(args, "--cpu")).and_then(|_| media::Codec::best(&media::working_gpu_encoders(), format)).unwrap_or(media::Codec::cpu_for(format));
+    let part = match (opt(args, "--from"), opt(args, "--to")) {
+        (None, None) => None,
+        (a, b) => Some([a.and_then(|s| s.parse().ok()).unwrap_or(0.0), b.and_then(|s| s.parse().ok()).unwrap_or(p.main_len())]),
+    };
+    let s = export::Settings { path: out.into(), size: p.aspect.size(num("--height", 1080)), fps: num("--fps", p.fps as usize) as u32, quality: num("--quality", 80).min(100) as u8, effort: num("--effort", 1).min(2) as u8, limit: opt(args, "--max-mb").and_then(|s| s.parse().ok()), codec, part, srt: has(args, "--srt") };
     let t = export::run(&p, &s, &Default::default())?;
-    println!("{:.1} s of video in {t:.1} s ({:.1}x) with {}", p.main_len(), p.main_len() / t, s.codec.label);
+    println!("{:.1} s of video in {t:.1} s ({:.1}x) with {}", s.span(&p).1, s.span(&p).1 / t, s.codec.label);
     Ok(())
 }
 
@@ -240,7 +252,7 @@ fn captions(args: &[String]) -> media::Res<()> {
     p.captions.show = true;
     p.save(&file)?;
     let n = crate::captions::lines(&p, 74).len();
-    std::fs::write(out, crate::captions::srt(&p)).map_err(|e| format!("cannot save the subtitles: {e}"))?;
+    std::fs::write(out, crate::captions::srt(&p, None)).map_err(|e| format!("cannot save the subtitles: {e}"))?;
     println!("{n} captions");
     Ok(())
 }
@@ -290,6 +302,7 @@ pub fn serve_remote(f: impl Fn(crate::ui::Remote) + Send + 'static) {
             let _ = s.read_to_string(&mut b);
             match b.as_str() {
                 "toggle" => f(crate::ui::Remote::Toggle),
+                "draw" => f(crate::ui::Remote::Draw),
                 "pause" => f(crate::ui::Remote::Pause),
                 _ => {}
             }

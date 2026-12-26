@@ -124,6 +124,15 @@ impl Fonts {
         v.dedup();
         FONTS.iter().map(|s| s.to_string()).chain(v).collect()
     }
+    /// A font on this computer that has this letter: its name, file and number inside the file.
+    pub fn with(&mut self, c: char) -> Option<(String, Vec<u8>, u32)> {
+        let mut b = Buffer::new(&mut self.sys, Metrics::new(20.0, 24.0));
+        b.set_rich_text([(c.to_string().as_str(), Attrs::new())], &Attrs::new(), Shaping::Advanced, None);
+        b.shape_until_scroll(&mut self.sys, false);
+        let id = b.layout_runs().flat_map(|r| r.glyphs.iter().filter(|g| g.glyph_id != 0).map(|g| g.font_id).collect::<Vec<_>>()).next()?;
+        let name = self.sys.db().face(id)?.post_script_name.clone();
+        self.sys.db().with_face_data(id, |d, n| (name, d.to_vec(), n))
+    }
     /// Text in one or more colours.
     pub fn write(&mut self, spans: &[(&str, [u8; 3])], s: &Style) -> Sprite {
         let l = s.look;

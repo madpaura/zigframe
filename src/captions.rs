@@ -107,12 +107,14 @@ pub fn lines(p: &Project, most: usize) -> Vec<Line> {
     out
 }
 
-pub fn srt(p: &Project) -> String {
+/// All captions as a subtitle file, or those of one part of the timeline, counted from its start.
+pub fn srt(p: &Project, part: Option<[f64; 2]>) -> String {
+    let [from, to] = part.unwrap_or([0.0, f64::MAX]);
     let stamp = |t: f64| {
         let ms = (t.max(0.0) * 1000.0).round() as u64;
         format!("{:02}:{:02}:{:02},{:03}", ms / 3_600_000, ms / 60_000 % 60, ms / 1000 % 60, ms % 1000)
     };
-    lines(p, 74).iter().enumerate().map(|(i, l)| {
+    lines(p, 74).iter().filter(|l| l.a < to && l.b > from).enumerate().map(|(i, l)| {
         let text = l.text();
         // Two even rows read better than one long one.
         let n = text.chars().count();
@@ -125,7 +127,7 @@ pub fn srt(p: &Project) -> String {
             Some(b) => format!("{}\n{}", &text[..b], &text[b + 1..]),
             None => text,
         };
-        format!("{}\n{} --> {}\n{text}\n\n", i + 1, stamp(l.a), stamp(l.b))
+        format!("{}\n{} --> {}\n{text}\n\n", i + 1, stamp(l.a - from), stamp(l.b.min(to) - from))
     }).collect()
 }
 
@@ -143,7 +145,7 @@ mod tests {
         let l = lines(&p, 30);
         assert_eq!(l[0].text(), "Hello there my friend.");
         p.cut(2.0, 2.45); // "Um,"
-        let s = srt(&p);
+        let s = srt(&p, None);
         assert!(!s.contains("Um") && s.contains("today we build") && s.starts_with("1\n00:00:00,000 --> "), "{s}");
         let v = said(&p);
         assert!((v[4].a - 2.05).abs() < 1e-6, "{}", v[4].a);

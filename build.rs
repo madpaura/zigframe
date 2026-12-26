@@ -24,7 +24,7 @@ fn main() {
     }
     c.compile("zrmedia");
     println!("cargo:rustc-link-search=native={}", deps.join("lib").display());
-    for l in ["avdevice", "avfilter", "avformat", "avcodec", "swresample", "swscale", "avutil", "x264", "dav1d", "z"] {
+    for l in ["avdevice", "avfilter", "avformat", "avcodec", "swresample", "swscale", "avutil", "x264", "x265", "SvtAv1Enc", "dav1d", "z"] {
         println!("cargo:rustc-link-lib=static={l}");
     }
     if os == "linux" {

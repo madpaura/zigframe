@@ -23,6 +23,12 @@ pub struct Settings {
     pub system: bool,
     pub camera: bool,
     pub camera_id: String,
+    /// Other cameras that record at the same time.
+    pub more_cameras: Vec<String>,
+    /// Start by itself at this minute of the day.
+    pub start_at: Option<u32>,
+    /// Stop after this many minutes.
+    pub stop_after: Option<u32>,
     /// Prefer the graphics chip for encoding.
     pub gpu: bool,
     pub remember_share: bool,
@@ -31,6 +37,10 @@ pub struct Settings {
     /// 0 to 100. The old name held 0 to 2, so it is not read any more.
     pub export_level: u8,
     pub export_effort: u8,
+    pub export_format: crate::media::Format,
+    pub export_srt: bool,
+    /// Saved style that new recordings get.
+    pub style: Option<String>,
     /// Zoom in on clicks as soon as a recording is finished.
     pub auto_zoom: bool,
     /// Write down shortcuts while recording.
@@ -57,12 +67,18 @@ impl Default for Settings {
             system: true,
             camera: false,
             camera_id: String::new(),
+            more_cameras: vec![],
+            start_at: None,
+            stop_after: None,
             gpu: true,
             remember_share: true,
             portal_token: None,
             export_height: 1080,
             export_level: 80,
             export_effort: 1,
+            export_format: Default::default(),
+            export_srt: false,
+            style: None,
             auto_zoom: false,
             keys: false,
             speech_lang: "auto".into(),

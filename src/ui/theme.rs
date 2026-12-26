@@ -11,11 +11,19 @@ pub const DIM: Color32 = Color32::from_rgb(152, 156, 170);
 pub const BAD: Color32 = Color32::from_rgb(140, 38, 38);
 pub const GOOD: Color32 = Color32::from_rgb(74, 201, 126);
 
-pub fn apply(ctx: &egui::Context) {
+/// `more` are fonts for scripts that Inter does not have.
+pub fn fonts(ctx: &egui::Context, more: &[(String, FontData)]) {
     let mut f = FontDefinitions::default();
     f.font_data.insert("inter".into(), Arc::new(FontData::from_static(include_bytes!("../../assets/Inter.ttf"))));
     f.families.get_mut(&FontFamily::Proportional).unwrap().insert(0, "inter".into());
+    for (n, d) in more {
+        f.font_data.insert(n.clone(), Arc::new(d.clone()));
+        f.families.values_mut().for_each(|v| v.push(n.clone()));
+    }
     ctx.set_fonts(f);
+}
+pub fn apply(ctx: &egui::Context) {
+    fonts(ctx, &[]);
     ctx.set_theme(egui::Theme::Dark);
     let mut v = egui::Visuals::dark();
     v.panel_fill = BG;

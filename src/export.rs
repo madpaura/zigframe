@@ -22,8 +22,19 @@ pub struct Settings {
     /// Largest allowed file, in megabytes.
     pub limit: Option<f64>,
     pub codec: Codec,
+    /// Only this part of the timeline.
+    pub part: Option<[f64; 2]>,
+    /// Write the captions next to the video as well.
+    pub srt: bool,
 }
 impl Settings {
+    /// Start and length on the timeline.
+    pub fn span(&self, p: &Project) -> (f64, f64) {
+        let all = p.main_len();
+        let [a, b] = self.part.unwrap_or([0.0, all]);
+        let a = a.clamp(0.0, all);
+        (a, (b.min(all) - a).max(0.0))
+    }
     fn crf(&self) -> u32 {
         32 - (self.quality.min(100) as u32 * 16 + 50) / 100
     }
@@ -45,9 +56,9 @@ pub struct Progress {
 }
 
 pub fn run(p: &Project, s: &Settings, prog: &Arc<Progress>) -> Res<f64> {
-    let len = p.main_len();
+    let (_, len) = s.span(p);
     if len <= 0.0 {
-        return Err("the timeline is empty".into());
+        return Err("there is nothing to export".into());
     }
     let clock = Instant::now();
     let total = ((len * s.fps as f64).round() as u64).max(1);
@@ -68,6 +79,9 @@ pub fn run(p: &Project, s: &Settings, prog: &Arc<Progress>) -> Res<f64> {
         return Err("cancelled".into());
     }
     std::fs::rename(&part, &path).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    if s.srt {
+        std::fs::write(path.with_extension("srt"), crate::captions::srt(p, s.part)).map_err(|e| format!("the video is ready, but not its captions: {e}"))?;
+    }
     Ok(clock.elapsed().as_secs_f64())
 }
 
@@ -95,7 +109,7 @@ fn within(p: &Project, s: &Settings, prog: &Arc<Progress>, total: u64, part: &Pa
 
 /// Guesses the file size in megabytes by encoding a few short samples.
 pub fn estimate(p: &Project, s: &Settings, cancel: &AtomicBool) -> Res<f64> {
-    let len = p.main_len();
+    let (start, len) = s.span(p);
     let tmp = std::env::temp_dir().join(format!("zipreel-size-{}-{:?}.mp4", std::process::id(), std::thread::current().id()));
     let r = (|| {
         let mut enc = Encoder::open(&tmp, &EncOpts { w: s.size.0, h: s.size.1, fps: s.fps, realtime: false, crf: s.crf(), effort: s.effort, bitrate: None, audio: None, codec: &s.codec })?;
@@ -105,7 +119,7 @@ pub fn estimate(p: &Project, s: &Settings, cancel: &AtomicBool) -> Res<f64> {
         let each = if n == 1 { len.min(8.0) } else { part };
         let mut k = 0;
         for i in 0..n {
-            let from = if n == 1 { 0.0 } else { (len - each) * (i as f64 + 0.5) / n as f64 };
+            let from = start + if n == 1 { 0.0 } else { (len - each) * (i as f64 + 0.5) / n as f64 };
             for f in 0..(each * s.fps as f64) as u64 {
                 if cancel.load(Relaxed) {
                     return Err("cancelled".to_string());
@@ -125,7 +139,8 @@ pub fn estimate(p: &Project, s: &Settings, cancel: &AtomicBool) -> Res<f64> {
 fn encode(p: &Project, s: &Settings, prog: &Arc<Progress>, total: u64, part: &Path, rate: Option<(u64, u32)>) -> Res<()> {
     let (w, h) = s.size;
     let open = |c: &Codec| Encoder::open(part, &EncOpts { w, h, fps: s.fps, realtime: false, crf: s.crf(), effort: s.effort, bitrate: rate.map(|r| r.0), audio: Some(rate.map_or(AUDIO, |r| r.1)), codec: c });
-    let mut enc = open(&s.codec).or_else(|e| if s.codec.is_gpu() { open(&Codec::cpu()) } else { Err(e) })?;
+    let mut enc = open(&s.codec).or_else(|e| if s.codec.is_gpu() { open(&Codec::cpu_for(s.codec.format())) } else { Err(e) })?;
+    let from = s.span(p).0;
     let (tx, rx) = bounded::<Yuv>(8);
     std::thread::scope(|sc| {
         // Loudness is measured while the first frames are already being drawn.
@@ -136,21 +151,22 @@ fn encode(p: &Project, s: &Settings, prog: &Arc<Progress>, total: u64, part: &Pa
         sc.spawn(move || {
             let mut r = Renderer::new(true);
             for n in 0..total {
-                if prog.cancel.load(Relaxed) || tx.send(r.frame(p, n as f64 / s.fps as f64, w, h)).is_err() {
+                if prog.cancel.load(Relaxed) || tx.send(r.frame(p, from + n as f64 / s.fps as f64, w, h)).is_err() {
                     break;
                 }
             }
         });
         let mut mix = Mixer::new();
         mix.gain = gain.join().map_err(|_| "sound analysis failed".to_string())?;
-        let mut at = 0i64;
+        let first = (from * RATE as f64) as i64;
+        let mut at = first;
         let mut buf = vec![];
         for (n, f) in rx.iter().enumerate() {
             if prog.cancel.load(Relaxed) {
                 break;
             }
             enc.video(&f, n as i64)?;
-            let end = (n as i64 + 1) * RATE as i64 / s.fps as i64;
+            let end = first + (n as i64 + 1) * RATE as i64 / s.fps as i64;
             buf.resize((end - at) as usize * 2, 0.0);
             mix.render(p, at, &mut buf);
             enc.audio(&buf)?;

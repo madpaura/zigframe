@@ -83,7 +83,7 @@ impl App {
 
     fn save_srt(&mut self) {
         let Some(d) = &self.doc else { return };
-        let (text, name) = (captions::srt(&d.p), format!("{}.srt", d.p.name));
+        let (text, name) = (captions::srt(&d.p, None), format!("{}.srt", d.p.name));
         let dir = self.set.folder.clone();
         self.job("Choosing a place", move |_| {
             let f = rfd::FileDialog::new().add_filter("Subtitles", &["srt"]).set_directory(dir).set_file_name(name).save_file();

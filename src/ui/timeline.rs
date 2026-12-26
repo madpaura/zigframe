@@ -145,6 +145,12 @@ pub(super) fn show(ui: &mut Ui, d: &mut Doc) {
         k += 1.0;
     }
 
+    // ---- the part to export: everything else gets darker further down
+    let part = d.p.part;
+    if let Some([a, b]) = part {
+        p.rect_filled(Rect::from_min_max(pos2(x(a), ruler.bottom() - 3.0), pos2(x(b), ruler.bottom())), 1.0, ACCENT);
+    }
+
     // ---- items
     let mut items: Vec<(Sel, Rect, f64, f64)> = vec![];
     let mut s = 0.0;
@@ -310,6 +316,15 @@ pub(super) fn show(ui: &mut Ui, d: &mut Doc) {
         for &(a, b) in &s.found {
             if x(b) > area.left() && x(a) < area.right() {
                 p.rect_filled(Rect::from_min_max(pos2(x(a), main.top()), pos2(x(b), main.bottom())), 0.0, Color32::from_rgba_unmultiplied(230, 50, 50, 120));
+            }
+        }
+    }
+    if let Some([a, b]) = part {
+        let dark = Color32::from_rgba_unmultiplied(12, 13, 16, 150);
+        let low = main.bottom() + GAP + n_under as f32 * row_h;
+        for (from, to) in [(area.left(), x(a)), (x(b), x(len))] {
+            if to > from {
+                p.rect_filled(Rect::from_min_max(pos2(from, top), pos2(to, low)), 0.0, dark);
             }
         }
     }
