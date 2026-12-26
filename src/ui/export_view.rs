@@ -212,7 +212,7 @@ impl App {
         // Two exports in the queue get two files.
         let taken = |p: &Path| self.queue.iter().any(|t| t.set.path == p);
         let path = (1..).map(|n| self.set.folder.join(if n == 1 { format!("{safe}.mp4") } else { format!("{safe} {n}.mp4") })).find(|p| !taken(p)).unwrap();
-        self.export = Some(Dialog { path, fps: d.p.fps, cpu: false, part: d.p.part.is_some(), limit: false, max_mb: 100.0, guess: None });
+        self.export = Some(Dialog { path, fps: d.p.fps, cpu: !self.set.gpu, part: d.p.part.is_some(), limit: false, max_mb: 100.0, guess: None });
     }
 
     pub(super) fn export_dialog(&mut self) {

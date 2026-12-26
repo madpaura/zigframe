@@ -108,6 +108,15 @@ pub fn meter(ui: &mut Ui, level: f32) {
     let c = if level > 0.97 { ACCENT } else if k > 0.85 { Color32::from_rgb(240, 190, 70) } else { GOOD };
     ui.painter().rect_filled(egui::Rect::from_min_size(r.min, vec2(r.width() * k, r.height())), 3.0, c);
 }
+/// The timeline Z.
+pub fn logo(ui: &mut Ui) {
+    let (r, _) = ui.allocate_exact_size(egui::vec2(20.0, 20.0), egui::Sense::hover());
+    let soft = Color32::from_rgb(255, 156, 134);
+    let k = r.width() / 256.0;
+    for (x, y, w, c) in [(32.0, 17.0, 192.0, ACCENT), (122.0, 63.0, 96.0, soft), (80.0, 109.0, 96.0, soft), (38.0, 155.0, 96.0, soft), (32.0, 201.0, 192.0, ACCENT)] {
+        ui.painter().rect_filled(egui::Rect::from_min_size(r.min + egui::vec2(x, y) * k, egui::vec2(w, 38.0) * k), 11.0 * k, c);
+    }
+}
 pub fn play_button(ui: &mut Ui, playing: bool) -> Response {
     let (r, resp) = ui.allocate_exact_size(vec2(34.0, 28.0), egui::Sense::click());
     let (p, c) = (ui.painter(), r.center());

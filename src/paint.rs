@@ -117,12 +117,6 @@ pub fn around(d: &mut Yuv, all: RectF, inner: RectF, color: [u8; 3], cover: impl
     band(far, top, x1, low);
 }
 
-/// A filled plate behind a picture, slightly larger than it: its visible rim is the outline.
-pub fn plate(d: &mut Yuv, r: RectF, rad: f64, rim: f64, color: [u8; 3]) {
-    let b = grow(r, rim);
-    paint(d, grow(b, 1.0), color, |x, y| 0.5 - rounded(x, y, b, (rad + rim) as f32));
-}
-
 /// Click feedback, `k` runs from 0 to 1.
 pub fn ring(d: &mut Yuv, x: f64, y: f64, size: f64, k: f64, filled: bool, color: [u8; 3]) {
     let out = 1.0 - (1.0 - k).powi(3);
@@ -181,7 +175,8 @@ pub fn shape(d: &mut Yuv, form: Form, a: (f64, f64), b: (f64, f64), line: f64, f
     }
     let (g, f, w) = (grown as f32, fade as f32, line.max(1.0) as f32);
     let r = RectF::new(a.0.min(b.0), a.1.min(b.1), (b.0 - a.0).abs(), (b.1 - a.1).abs());
-    let pad = line * 4.0 + 4.0;
+    // The badge of a step casts a wide shadow.
+    let pad = if form == Form::Step { r.w.min(r.h) * 0.35 } else { 0.0 } + line * 4.0 + 4.0;
     let bb = RectF::new(r.x - pad, r.y - pad, r.w + 2.0 * pad, r.h + 2.0 * pad);
     // A dark halo keeps thin lines readable on any picture.
     let halo = |e: f32| { let k = (1.0 - e / (w * 0.9 + 1.5)).clamp(0.0, 1.0); k * k * 0.32 };

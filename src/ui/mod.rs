@@ -235,6 +235,15 @@ fn until(minute: u32) -> Duration {
     Duration::from_secs(if left == 0 { 86400 } else { left as u64 })
 }
 
+/// Tries the graphics card in the background; until it has passed the processor draws.
+fn look_for_card(ctx: &egui::Context) {
+    let ctx = ctx.clone();
+    std::thread::spawn(move || {
+        crate::card::start();
+        ctx.request_repaint();
+    });
+}
+
 impl App {
     fn new(cc: &eframe::CreationContext, open: Option<PathBuf>) -> App {
         let ctx = cc.egui_ctx.clone();
@@ -250,6 +259,9 @@ impl App {
         });
         let (remote, keys, keys_ok) = remote_control(&ctx);
         let set = Settings::load();
+        if set.gpu {
+            look_for_card(&ctx);
+        }
         let mut a = App {
             saved: set.clone(),
             set,
@@ -672,6 +684,9 @@ impl App {
     // ---- every frame -------------------------------------------------------
 
     fn tick(&mut self) {
+        if self.set.gpu && crate::card::lost() {
+            look_for_card(&self.ctx);
+        }
         if let Some(f) = self.found_rx.as_ref().and_then(|r| r.try_recv().ok()) {
             self.found = f;
             self.found_rx = None;
@@ -892,7 +907,8 @@ impl App {
     fn top_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_centered(|ui| {
             ui.add_space(6.0);
-            ui.label(egui::RichText::new("Zipreel").size(17.0).strong().color(ACCENT));
+            logo(ui);
+            ui.label(egui::RichText::new("Zipreel").size(17.0).strong().color(egui::Color32::from_rgb(255, 246, 238)));
             ui.add_space(14.0);
             for (p, l) in [(Page::Record, "Record"), (Page::Edit, "Edit")] {
                 if tab(ui, self.page == p, l).clicked() && self.page != p {
@@ -925,6 +941,10 @@ impl App {
                     self.close_project();
                 }
                 self.queue_button(ui);
+                if let crate::card::State::On(n) = crate::card::state() {
+                    ui.add_space(4.0);
+                    ui.label(egui::RichText::new("Graphics card on").small().color(DIM)).on_hover_text(format!("{n} draws the effects. Switch it off on the Record page, at the bottom of the options."));
+                }
             });
         });
     }

@@ -246,12 +246,7 @@ impl App {
         });
         ui.label(RichText::new(if cfg!(windows) { "A window for your script. It does not show up in the recording." } else { "A window for your script. Linux cannot hide a window from recordings, so keep it on another screen or outside the area." }).small().color(DIM));
         ui.add_space(4.0);
-        let gpu = self.gpu.lock().unwrap().as_ref().map(|v| Codec::best(v, media::Format::H264).map(|c| c.label));
-        match gpu {
-            None => drop(ui.label(RichText::new("Checking your graphics chip…").small().color(DIM))),
-            Some(Some(l)) => drop(ui.checkbox(&mut self.set.gpu, format!("Encode on the {l}"))),
-            Some(None) => drop(ui.label(RichText::new("Encoding on the CPU").small().color(DIM))),
-        }
+        self.card_view(ui);
         ui.horizontal(|ui| {
             ui.add(egui::Label::new(RichText::new(format!("Saves to {}", self.set.folder.display())).small().color(DIM)).truncate());
         });
@@ -451,5 +446,30 @@ impl App {
             }
             _ => {}
         }
+    }
+
+    /// Whether the graphics card is used, and for what.
+    fn card_view(&mut self, ui: &mut Ui) {
+        use crate::card::State;
+        heading(ui, "GRAPHICS CARD");
+        let encoder = self.gpu.lock().unwrap().as_ref().map(|v| Codec::best(v, media::Format::H264).is_some());
+        let card = crate::card::state();
+        if ui.checkbox(&mut self.set.gpu, "Use it when it works").on_hover_text("Zipreel tests your graphics card and lets it draw effects and encode video. If it fails, the processor takes over.").changed() {
+            if self.set.gpu { super::look_for_card(ui.ctx()) } else { crate::card::stop() }
+        }
+        let say = |ui: &mut Ui, s: String| drop(ui.label(RichText::new(s).small().color(DIM)));
+        if !self.set.gpu {
+            return say(ui, "The processor does everything".into());
+        }
+        say(ui, match card {
+            State::On(n) => format!("Effects: {n}"),
+            State::No(e) => format!("Effects: processor, {e}"),
+            _ => "Effects: testing your graphics card…".into(),
+        });
+        say(ui, match encoder {
+            Some(true) => "Encoding: graphics card",
+            Some(false) => "Encoding: processor",
+            None => "Encoding: testing your graphics card…",
+        }.into());
     }
 }

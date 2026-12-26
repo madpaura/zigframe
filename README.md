@@ -1,4 +1,4 @@
-# Zipreel
+# <picture><source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg"><img src="assets/logo.svg" alt="Zipreel" height="72"></picture>
 
 A fast screen recorder and video editor for people who make YouTube videos.
 Runs on Windows and Linux laptops. One download, nothing else to install.
@@ -75,6 +75,18 @@ the file size it will give, or set the largest file you want. Sound is matched t
 loudness of -14 LUFS. NVIDIA, AMD and Intel video encoders are used when they work, otherwise the CPU.
 Several exports can wait in line, and you can keep editing meanwhile. Export the whole video or a part of it.
 
+## Graphics card
+
+The first time it starts, Zipreel tries your graphics card in a separate process: it draws the same test pictures on the
+card and on the processor, and compares the looks and the speed. A card that passes draws all effects, in the preview and in
+the export, and its video encoder is used when that passes its own test. If there is no card, the driver is broken, or the
+processor is faster, the processor does the work, and it takes over if the card fails later. The result is the same
+either way.
+
+The state is shown on the Record page, where you can also switch it off. `zipreel devices` prints it, `export --cpu` does
+one export without the card, and the environment variable `ZIPREEL_GPU=off` keeps Zipreel away from it. Vulkan is used on Linux, Vulkan or
+Direct3D 12 on Windows. Finding a speaker's outline, for removing what is behind you, always runs on the processor.
+
 ## Build it yourself
 
 ```sh
@@ -89,7 +101,8 @@ scripts/package.sh   # writes dist/
 ```
 
 The code: `native/` wraps FFmpeg in a few C functions, `src/capture/` reads the screen, `src/record.rs`
-writes takes, `src/render.rs` draws a frame for both the preview and the export, `src/ui/` is the window.
+writes takes, `src/render.rs` draws a frame for both the preview and the export
+(`src/canvas.rs` hands each step to the processor or to `src/gpu.rs`), `src/ui/` is the window.
 
 ## Licence
 

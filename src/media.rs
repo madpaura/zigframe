@@ -125,6 +125,15 @@ impl Yuv {
     pub fn view(&self) -> View<'_> {
         View { w: self.w, h: self.h, data: [&self.y, &self.u, &self.v], stride: [self.w, self.w / 2, self.w / 2], pts: 0.0 }
     }
+    /// How alike two pictures are, in decibels: above 35 the eye sees no difference.
+    pub fn likeness(&self, o: &Yuv) -> f64 {
+        if (self.w, self.h) != (o.w, o.h) {
+            return 0.0;
+        }
+        let off = |a: &[u8], b: &[u8]| a.iter().zip(b).map(|(a, b)| (*a as i64 - *b as i64).pow(2) as u64).sum::<u64>() as f64 / a.len() as f64;
+        let e = off(&self.y, &o.y).max(off(&self.u, &o.u)).max(off(&self.v, &o.v));
+        10.0 * (65025.0 / e.max(1e-4)).log10()
+    }
     /// Convert a packed 32-bit screen image, using all cores.
     pub fn load_bgra(&mut self, src: &[u8], stride: usize, w: usize, h: usize, rgb_order: bool) {
         let (w, h) = ((w & !1).max(2), (h & !1).max(2));

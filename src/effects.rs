@@ -1,4 +1,5 @@
 //! Whole-picture effects: transitions, colour correction, green screen, leaning pictures, device frames.
+use crate::canvas::Canvas;
 use crate::media::{View, Yuv};
 use crate::paint;
 use crate::project::*;
@@ -214,38 +215,42 @@ pub fn soften_room(f: &mut Yuv, m: &Mask, blurred: &Yuv) {
     cut_out(f, blurred, m, all, RectF::new(0.0, 0.0, 1.0, 1.0), false);
 }
 
-/// Leans the part of the picture inside `r` in space: sideways and backwards, in degrees, then looks at it through `view`.
-/// `flat` has the picture on its background, `back` has the background alone and may be smaller.
-pub fn lean(flat: &Yuv, back: &Yuv, r: RectF, margin: f64, (ax, ay): (f64, f64), view: (f64, f64, f64)) -> Yuv {
-    let (w, h) = (flat.w as f64, flat.h as f64);
+/// The way back from a place on the finished picture to one on the flat picture, as three rows:
+/// the first two divided by the third give the place. The picture leans in space, and `view` looks at it.
+pub fn lean_back((w, h): (f64, f64), out_w: f64, r: RectF, (ax, ay): (f64, f64), view: (f64, f64, f64)) -> [[f64; 3]; 3] {
     let (cx, cy) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
     let far = w.max(h) * 1.6;
     let ((sa, ca), (sb, cb)) = (ax.to_radians().sin_cos(), ay.to_radians().sin_cos());
-    // Two directions in space that span the leaning picture.
+    // Two directions in space that span the leaning picture, and the one it faces.
     let ex = [ca, 0.0, -sa];
     let ey = [sa * sb, cb, ca * sb];
-    // From a place on the screen back to a place on the picture: a ratio of two straight lines.
     let n = [ex[1] * ey[2] - ex[2] * ey[1], ex[2] * ey[0] - ex[0] * ey[2], ex[0] * ey[1] - ex[1] * ey[0]];
+    // A line of sight through (x, y, far) from the eye, for x and y in finished pixels.
+    let step = w / out_w / view.0;
+    let sight = |d: [f64; 3]| [d[0] * step, d[1] * step, d[0] * (view.1 * w - cx) + d[1] * (view.2 * h - cy) + d[2] * far];
+    let (low, a, b) = (sight(n), sight(ex), sight(ey));
+    // The picture's plane goes through (0, 0, far).
+    let place = |a: [f64; 3], e: f64, c: f64| [0, 1, 2].map(|i| n[2] * far * a[i] + (c - far * e) * low[i]);
+    [place(a, ex[2], cx), place(b, ey[2], cy), low]
+}
+/// Leans the part of the picture inside `r` in space: sideways and backwards, in degrees, then looks at it through `view`.
+/// `flat` has the picture on its background, `back` has the background alone and may be smaller.
+pub fn lean(flat: &Yuv, back: &Yuv, r: RectF, margin: f64, tilt: (f64, f64), view: (f64, f64, f64)) -> Yuv {
+    let m = lean_back((flat.w as f64, flat.h as f64), back.w as f64, r, tilt, view);
     let out = |x: f64, y: f64| {
-        let q = [x - cx, y - cy, far];
-        // The plane goes through (0, 0, far).
-        let t = n[2] * far / (n[0] * q[0] + n[1] * q[1] + n[2] * q[2]);
-        let p = [q[0] * t, q[1] * t, q[2] * t - far];
-        (p[0] * ex[0] + p[1] * ex[1] + p[2] * ex[2] + cx, p[0] * ey[0] + p[1] * ey[1] + p[2] * ey[2] + cy)
+        let [a, b, c] = m.map(|r| r[0] * x + r[1] * y + r[2]);
+        (a / c, b / c)
     };
     let mut o = back.clone();
     let soft = margin.max(1.5);
     let ow = o.w;
-    // From the finished picture to the flat one, without the lean.
-    let step = w / o.w as f64 / view.0;
-    let (vx, vy) = (view.1 * w, view.2 * h);
     for ((p, k), s) in planes(&mut o).into_iter().zip([&flat.y, &flat.u, &flat.v]) {
         let pw = flat.w / k;
         let ph = s.len() / pw;
         let kf = k as f64;
         p.par_chunks_mut(ow / k).enumerate().for_each(|(y, p)| {
             for (x, v) in p.iter_mut().enumerate() {
-                let (sx, sy) = out((x as f64 + 0.5) * kf * step + vx, (y as f64 + 0.5) * kf * step + vy);
+                let (sx, sy) = out((x as f64 + 0.5) * kf, (y as f64 + 0.5) * kf);
                 let gap = (r.x - sx).max(sx - r.x - r.w).max(r.y - sy).max(sy - r.y - r.h);
                 let a = (1.0 - gap / soft).clamp(0.0, 1.0);
                 if a <= 0.0 {
@@ -294,19 +299,13 @@ pub fn frame_rect(f: Frame, r: RectF, u: f64) -> RectF {
     RectF::new(r.x - m[0], r.y - m[1], r.w + m[0] + m[2], r.h + m[1] + m[3])
 }
 /// Draws the frame; the screen itself comes on top. Returns where an address goes, if the frame has one.
-pub fn frame(d: &mut Yuv, f: Frame, light: bool, r: RectF, u: f64, corner: f64) -> Option<RectF> {
+pub fn frame(d: &mut Canvas, f: Frame, light: bool, r: RectF, u: f64, corner: f64) -> Option<RectF> {
     let o = frame_rect(f, r, u);
     let (bar, line, field) = if light { ([232, 234, 238], [205, 208, 214], [255, 255, 255]) } else { ([44, 47, 54], [70, 74, 84], [28, 30, 36]) };
-    let fill = |d: &mut Yuv, r: RectF, rad: f64, c: [u8; 3]| {
-        let g = RectF::new(r.x - 1.0, r.y - 1.0, r.w + 2.0, r.h + 2.0);
-        paint::paint(d, g, c, |x, y| 0.5 - paint::rounded(x, y, r, rad as f32));
-    };
+    let fill = |d: &mut Canvas, r: RectF, rad: f64, c: [u8; 3]| d.round(r, rad, 1.0, c, None);
     // The large parts leave out the screen, which comes on top of them.
     let hole = { let k = (corner * 0.3).ceil() + 2.0; RectF::new(r.x + k, r.y + k, r.w - 2.0 * k, r.h - 2.0 * k) };
-    let shell = |d: &mut Yuv, r: RectF, rad: f64, c: [u8; 3]| {
-        let g = RectF::new(r.x - 1.0, r.y - 1.0, r.w + 2.0, r.h + 2.0);
-        paint::around(d, g, hole, c, |x, y| 0.5 - paint::rounded(x, y, r, rad as f32));
-    };
+    let shell = |d: &mut Canvas, r: RectF, rad: f64, c: [u8; 3]| d.round(r, rad, 1.0, c, Some(hole));
     match f {
         Frame::None => None,
         Frame::Window | Frame::Browser => {

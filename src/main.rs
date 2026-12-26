@@ -3,10 +3,13 @@ mod audio;
 mod board;
 #[cfg(target_os = "linux")]
 mod bundled;
+mod canvas;
+mod card;
 mod captions;
 mod capture;
 mod effects;
 mod export;
+mod gpu;
 mod keys;
 mod media;
 mod mixer;
@@ -31,6 +34,9 @@ mod cli;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|a| a == "--test-card") {
+        return card::test(&args[1..]);
+    }
     if let Some(code) = cli::run(&args) {
         std::process::exit(code);
     }

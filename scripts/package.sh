@@ -15,7 +15,9 @@ D=$(mktemp -d); trap 'rm -rf "$D"' EXIT; chmod 755 "$D"
 install -Dm755 $LIN "$D/usr/bin/zipreel"
 install -Dm644 packaging/zipreel.desktop "$D/usr/share/applications/zipreel.desktop"
 install -Dm644 packaging/zipreel-mime.xml "$D/usr/share/mime/packages/zipreel.xml"
-install -Dm644 assets/icon.png "$D/usr/share/icons/hicolor/256x256/apps/zipreel.png"
+for s in 16 24 32 48 64 128 256 512; do
+  install -Dm644 assets/icons/$s.png "$D/usr/share/icons/hicolor/${s}x$s/apps/zipreel.png"
+done
 install -Dm644 LICENSE "$D/usr/share/doc/zipreel/copyright"
 install -Dm644 THIRD-PARTY.md "$D/usr/share/doc/zipreel/THIRD-PARTY.md"
 mkdir "$D/DEBIAN"

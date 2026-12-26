@@ -9,6 +9,8 @@ pub struct Sprite {
     pub w: usize,
     pub h: usize,
     pub yuva: Vec<[u8; 4]>,
+    /// The same on the graphics card.
+    pub tex: std::sync::OnceLock<std::sync::Arc<crate::gpu::Tex>>,
 }
 impl Sprite {
     fn from_rgba(w: usize, h: usize, px: impl Iterator<Item = [u8; 4]>) -> Self {
@@ -21,7 +23,7 @@ impl Sprite {
                 [y.round() as u8, u.round() as u8, v.round() as u8, a]
             })
             .collect();
-        Sprite { w, h, yuva }
+        Sprite { w, h, yuva, tex: Default::default() }
     }
     pub fn image(path: &Path, w: usize) -> Option<Sprite> {
         let i = image::ImageReader::open(path).ok()?.with_guessed_format().ok()?.decode().ok()?;
@@ -46,7 +48,7 @@ impl Sprite {
                 yuva.push([c(0), c(1), c(2), a as u8]);
             }
         }
-        Sprite { w, h, yuva }
+        Sprite { w, h, yuva, tex: Default::default() }
     }
     /// Blend with the top-left corner at x, y.
     pub fn draw(&self, d: &mut Yuv, x: i64, y: i64, opacity: f32) {
@@ -166,7 +168,7 @@ impl Fonts {
             hh = hh.max(r.line_top + r.line_height);
         }
         if x1 <= x0 {
-            return Sprite { w: 0, h: 0, yuva: vec![] };
+            return Sprite { w: 0, h: 0, yuva: vec![], tex: Default::default() };
         }
         let rim = l.outline as f32 * px;
         let pad = px * if s.backing { 0.45 } else { 0.2 } + rim;

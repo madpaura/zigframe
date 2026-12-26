@@ -39,6 +39,8 @@ impl Settings {
         32 - (self.quality.min(100) as u32 * 16 + 50) / 100
     }
 }
+/// Frames on the graphics card at one time.
+const AHEAD: u64 = 3;
 const AUDIO: u32 = 320_000;
 /// Exports are always MP4, whatever name was typed.
 pub fn mp4(p: &Path) -> PathBuf {
@@ -150,9 +152,22 @@ fn encode(p: &Project, s: &Settings, prog: &Arc<Progress>, total: u64, part: &Pa
         });
         sc.spawn(move || {
             let mut r = Renderer::new(true);
-            for n in 0..total {
-                if prog.cancel.load(Relaxed) || tx.send(r.frame(p, from + n as f64 / s.fps as f64, w, h)).is_err() {
+            // A graphics card works on some frames while the next ones are being prepared.
+            let mut wait = std::collections::VecDeque::new();
+            let at = |n: u64| from + n as f64 / s.fps as f64;
+            for n in 0..total + AHEAD {
+                if prog.cancel.load(Relaxed) {
                     break;
+                }
+                if n < total {
+                    wait.push_back((n, r.start(p, at(n), w, h)));
+                }
+                if n >= AHEAD {
+                    let Some((n, shot)) = wait.pop_front() else { break };
+                    // A frame the graphics card has lost is drawn again.
+                    if tx.send(shot.take().unwrap_or_else(|| r.frame(p, at(n), w, h))).is_err() {
+                        break;
+                    }
                 }
             }
         });

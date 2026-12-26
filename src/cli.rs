@@ -38,6 +38,7 @@ pub fn run(args: &[String]) -> Option<i32> {
         },
         "captions" => captions(&args[1..]),
         "listen" => listen(&args[1..]),
+        "bench-gpu" => bench_gpu(&args[1..]),
         "still" => still(&args[1..]),
         #[cfg(target_os = "linux")]
         c @ ("toggle" | "pause" | "draw") => send_remote(c),
@@ -80,10 +81,16 @@ fn install() -> media::Res<()> {
         std::fs::rename(&tmp, &to).map_err(e)?;
     }
     let entry = include_str!("../packaging/zipreel.desktop").replace("Exec=zipreel", &format!("Exec=\"{}\"", to.display()));
-    for (path, body) in [("applications/zipreel.desktop", entry.as_bytes()), ("mime/packages/zipreel.xml", include_bytes!("../packaging/zipreel-mime.xml")), ("icons/hicolor/256x256/apps/zipreel.png", include_bytes!("../assets/icon.png"))] {
+    for (path, body) in [("applications/zipreel.desktop", entry.as_bytes()), ("mime/packages/zipreel.xml", include_bytes!("../packaging/zipreel-mime.xml"))] {
         let f = data.join(path);
         std::fs::create_dir_all(f.parent().unwrap()).map_err(e)?;
         std::fs::write(f, body).map_err(e)?;
+    }
+    let icons: [(u32, &[u8]); 8] = [(16, include_bytes!("../assets/icons/16.png")), (24, include_bytes!("../assets/icons/24.png")), (32, include_bytes!("../assets/icons/32.png")), (48, include_bytes!("../assets/icons/48.png")), (64, include_bytes!("../assets/icons/64.png")), (128, include_bytes!("../assets/icons/128.png")), (256, include_bytes!("../assets/icon.png")), (512, include_bytes!("../assets/icons/512.png"))];
+    for (n, body) in icons {
+        let d = data.join(format!("icons/hicolor/{n}x{n}/apps"));
+        std::fs::create_dir_all(&d).map_err(e)?;
+        std::fs::write(d.join("zipreel.png"), body).map_err(e)?;
     }
     for (cmd, dir) in [("update-mime-database", "mime"), ("update-desktop-database", "applications")] {
         let _ = std::process::Command::new(cmd).arg(data.join(dir)).output();
@@ -114,6 +121,12 @@ fn devices() -> media::Res<()> {
     for c in media::working_gpu_encoders() {
         println!("encoder: {} {}", c.label, c.device);
     }
+    crate::card::start();
+    println!("effects: {}", match crate::card::state() {
+        crate::card::State::On(n) => n,
+        crate::card::State::No(e) => format!("processor ({e})"),
+        _ => "processor".into(),
+    });
     Ok(())
 }
 
@@ -209,8 +222,11 @@ fn export(args: &[String]) -> media::Res<()> {
         (a, b) => Some([a.and_then(|s| s.parse().ok()).unwrap_or(0.0), b.and_then(|s| s.parse().ok()).unwrap_or(p.main_len())]),
     };
     let s = export::Settings { path: out.into(), size: p.aspect.size(num("--height", 1080)), fps: num("--fps", p.fps as usize) as u32, quality: num("--quality", 80).min(100) as u8, effort: num("--effort", 1).min(2) as u8, limit: opt(args, "--max-mb").and_then(|s| s.parse().ok()), codec, part, srt: has(args, "--srt") };
+    if !has(args, "--cpu") {
+        crate::card::start();
+    }
     let t = export::run(&p, &s, &Default::default())?;
-    println!("{:.1} s of video in {t:.1} s ({:.1}x) with {}", s.span(&p).1, s.span(&p).1 / t, s.codec.label);
+    println!("{:.1} s of video in {t:.1} s ({:.1}x) with {}, effects on {}", s.span(&p).1, s.span(&p).1 / t, s.codec.label, crate::gpu::get().map_or("the processor".into(), |g| g.name.clone()));
     Ok(())
 }
 
@@ -256,6 +272,47 @@ fn captions(args: &[String]) -> media::Res<()> {
     let n = crate::captions::lines(&p, 74).len();
     std::fs::write(out, crate::captions::srt(&p, None)).map_err(|e| format!("cannot save the subtitles: {e}"))?;
     println!("{n} captions");
+    Ok(())
+}
+
+/// How alike and how fast the graphics card and the processor draw a project.
+fn bench_gpu(args: &[String]) -> media::Res<()> {
+    use crate::render::Renderer;
+    let [file, rest @ ..] = args else { return Err("usage: zipreel bench-gpu PROJECT [HEIGHT] [OUT]".into()) };
+    let p = Project::load(Path::new(file))?;
+    let h: usize = rest.first().and_then(|v| v.parse().ok()).unwrap_or(1080);
+    let w = (h as f64 * p.aspect.ratio()) as usize & !1;
+    let g = crate::gpu::open(crate::gpu::list().first().ok_or("no graphics card found")?)?;
+    let name = g.name.clone();
+    let (mut a, mut b) = (Renderer::on(None), Renderer::on(Some(g.clone())));
+    let (mut worst, len) = ((99.0, 0.0), p.main_len());
+    for i in 0..24 {
+        let t = len * (i as f64 + 0.5) / 24.0;
+        let (x, y) = (a.frame(&p, t, w, h), b.frame(&p, t, w, h));
+        let near = x.likeness(&y);
+        if near < worst.0 {
+            worst = (near, t);
+            if let Some(out) = rest.get(1) {
+                for (f, n) in [(&x, "cpu"), (&y, "gpu")] {
+                    let _ = image::save_buffer(format!("{out}-{n}.png"), &f.to_rgba(), f.w as u32, f.h as u32, image::ColorType::Rgba8);
+                }
+            }
+        }
+    }
+    let run = |r: &mut Renderer| {
+        let clock = std::time::Instant::now();
+        let mut wait = std::collections::VecDeque::new();
+        for i in 0..60 {
+            wait.push_back(r.start(&p, i as f64 / p.fps as f64, w, h));
+            if wait.len() > 2 {
+                std::hint::black_box(wait.pop_front().unwrap().take());
+            }
+        }
+        wait.into_iter().for_each(|s| drop(s.take()));
+        clock.elapsed().as_secs_f64() * 1000.0 / 60.0
+    };
+    let (x, y) = (run(&mut a), run(&mut b));
+    println!("{name}: least alike {:.1} dB at {:.2} s, {}; processor {x:.2} ms, graphics card {y:.2} ms a frame", worst.0, worst.1, if g.ok() { "no errors" } else { "FAILED" });
     Ok(())
 }
 
