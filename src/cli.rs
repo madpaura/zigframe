@@ -120,7 +120,7 @@ fn devices() -> media::Res<()> {
     }
     println!("encoder: {}", media::Codec::cpu().label);
     for c in media::working_gpu_encoders() {
-        println!("encoder: {} {}", c.label, c.device);
+        println!("encoder: {} {} {}", c.label, c.name, c.device);
     }
     crate::card::start();
     println!("effects: {}", match crate::card::state() {
