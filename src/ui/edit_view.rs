@@ -1051,13 +1051,16 @@ impl App {
         let Some(d) = &self.doc else { return };
         let (p, file) = (d.p.clone(), d.file.clone());
         self.job("Following", move |prog| {
-            let path = crate::track::follow(&p, id, &|k| prog.store((k * 100.0) as u32, Relaxed))?;
+            let (path, lost) = crate::track::follow(&p, id, &|k| prog.store((k * 100.0) as u32, Relaxed))?;
             Ok(Box::new(move |app: &mut App| {
                 let Some(d) = app.doc.as_mut().filter(|d| d.file == file) else { return };
                 if let Some(o) = d.p.overlays.iter_mut().find(|o| o.id == id) {
                     o.path = path;
                 }
-                app.say("The blur now moves with it. Play it once to check.");
+                match lost {
+                    None => app.say("The blur now moves with it. Play it once to check."),
+                    Some(t) => app.fail(format!("The blur could not see it any more at {}. Check from there on, and drag it where needed.", clock(t))),
+                }
             }))
         });
     }

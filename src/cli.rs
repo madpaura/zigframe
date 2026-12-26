@@ -26,8 +26,9 @@ pub fn run(args: &[String]) -> Option<i32> {
             let mut p = Project::load(&file)?;
             for i in 0..p.overlays.len() {
                 if matches!(p.overlays[i].kind, Kind::Blur { .. }) {
-                    p.overlays[i].path = crate::track::follow(&p, p.overlays[i].id, &|_| ())?;
-                    println!("{} stops", p.overlays[i].path.len());
+                    let (path, lost) = crate::track::follow(&p, p.overlays[i].id, &|_| ())?;
+                    println!("{} stops{}", path.len(), lost.map_or(String::new(), |t| format!(", lost at {t:.1} s")));
+                    p.overlays[i].path = path;
                 }
             }
             p.save(&file)
