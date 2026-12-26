@@ -164,7 +164,7 @@ impl App {
                 if ui.button("Save subtitle file").on_hover_text("An SRT file that YouTube accepts").clicked() {
                     act = "srt";
                 }
-                if fillers > 0 && ui.button(format!("Remove {fillers} filler words")).on_hover_text("Cuts um, uh and the like out of the video").clicked() {
+                if fillers > 0 && ui.button(format!("Remove {fillers} filler word{}", if fillers == 1 { "" } else { "s" })).on_hover_text("Cuts um, uh and the like out of the video").clicked() {
                     act = "fillers";
                 }
             });
@@ -190,7 +190,7 @@ impl App {
                 drop(said);
                 cuts.iter().rev().for_each(|&(a, b)| d.p.cut(a, b));
                 d.words.sel = None;
-                self.say(format!("{} filler words removed. Undo brings them back.", cuts.len()));
+                self.say(if cuts.len() == 1 { "1 filler word removed. Undo brings it back.".into() } else { format!("{} filler words removed. Undo brings them back.", cuts.len()) });
             }
             _ => {}
         }
