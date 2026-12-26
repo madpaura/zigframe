@@ -118,6 +118,10 @@ pub trait Screen: Send {
     fn missed(&self) -> u64 {
         0
     }
+    /// How reading the screen went, for `zipreel record`.
+    fn report(&self) -> String {
+        String::new()
+    }
 }
 
 /// Keeps a steady capture rhythm without drifting.

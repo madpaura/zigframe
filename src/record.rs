@@ -269,6 +269,7 @@ pub struct Stats {
     pub dropped: AtomicU64,
     /// Total microseconds spent grabbing and converting.
     pub busy_us: AtomicU64,
+    pub report: Mutex<String>,
 }
 pub struct Recording {
     pub dir: PathBuf,
@@ -515,6 +516,7 @@ impl Recording {
                     }
                 }
             };
+            *stats2.report.lock().unwrap() = src.report();
             if let Err(e) = &r {
                 *err2.lock().unwrap() = Some(e.clone());
             } else {

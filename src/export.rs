@@ -69,11 +69,11 @@ struct Race {
     over: bool,
 }
 impl Race {
-    /// Frames before it starts: the encoder fills its own queue first.
-    const WARM: u64 = 40;
-    const LEG: u64 = 24;
+    /// Frames before it starts: the first ones prepare a lot.
+    const WARM: u64 = 12;
+    const LEG: u64 = 16;
     /// The first frames of a leg still carry work of the one before it.
-    const SETTLE: u64 = 8;
+    const SETTLE: u64 = 5;
     /// Card, processor, processor, card: whatever changes along the way touches both.
     const TURNS: [usize; 4] = [0, 1, 1, 0];
     const FRAMES: u64 = Self::WARM + Self::LEG * 4;

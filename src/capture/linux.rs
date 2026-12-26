@@ -1,9 +1,12 @@
 use super::{Area, Cursor, Monitor, Pacer, Pointer, PointerReader, Res, Screen, Shape, Shot, Targets, Window};
-use std::sync::mpsc::{Receiver, Sender};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::os::fd::{AsRawFd, IntoRawFd, OwnedFd};
+use std::time::{Duration, Instant};
 use x11rb::connection::Connection;
-use x11rb::protocol::{composite::ConnectionExt as _, randr::ConnectionExt as _, shm, shm::ConnectionExt as _, xfixes::ConnectionExt as _, xproto::{Atom, AtomEnum, ConnectionExt as _, ImageFormat, KeyButMask, MapState, WindowClass}};
+use x11rb::protocol::Event;
+use x11rb::protocol::{composite::ConnectionExt as _, damage::{ConnectionExt as _, ReportLevel}, randr::ConnectionExt as _, shm, shm::ConnectionExt as _, xfixes::ConnectionExt as _, xproto::{Atom, AtomEnum, ConnectionExt as _, ImageFormat, KeyButMask, MapState, WindowClass}};
 use x11rb::rust_connection::RustConnection;
 
 pub fn is_wayland() -> bool {
@@ -80,6 +83,18 @@ pub fn bar_hidden() -> bool {
     yes
 }
 
+/// How the reading of the screen goes, shared by both sides.
+#[derive(Default)]
+struct Look {
+    stop: AtomicBool,
+    /// The screen changed without saying so: look at it all the time instead.
+    blind: AtomicBool,
+    missed: AtomicU64,
+    looks: AtomicU64,
+    rows: AtomicU64,
+    micros: AtomicU64,
+    worst: AtomicU64,
+}
 /// The last picture, the one being converted, the next one, and the one being taken.
 const SEGS: usize = 4;
 #[derive(Clone, Copy)]
@@ -97,6 +112,11 @@ struct X11 {
     seg: [Seg; SEGS],
     cur: usize,
     pacer: Pacer,
+    /// Tells when and where the screen changed: the damage object and a region to read it with.
+    watch: Option<(u32, u32)>,
+    /// The rows of each segment that are out of date.
+    stale: [(u16, u16); SEGS],
+    look: Arc<Look>,
     /// The wallpaper, when the desktop says where it is.
     wall: Atom,
     clean: bool,
@@ -139,7 +159,17 @@ fn x11_open(want: Area, fps: u32, cursor: Cursor) -> Result<X11, Box<dyn std::er
     let seg = [mk()?, mk()?, mk()?, mk()?];
     let wall = c.intern_atom(false, b"_XROOTPMAP_ID")?.reply()?.atom;
     let clean = bar_hidden() && c.composite_query_version(0, 4)?.reply().is_ok();
-    Ok(X11 { c, root, a, cursor, seg, cur: 0, pacer: Pacer::new(fps), wall, clean })
+    // A pointer that is drawn into the picture moves without changing the screen.
+    let watch = if cursor || std::env::var_os("ZIPREEL_GRAB").is_some_and(|v| v == "always") { None } else { watch(&c, root).ok() };
+    Ok(X11 { c, root, a, cursor, seg, cur: 0, pacer: Pacer::new(fps), watch, stale: [(0, a.h as u16); SEGS], look: Default::default(), wall, clean })
+}
+fn watch(c: &RustConnection, root: u32) -> Result<(u32, u32), Box<dyn std::error::Error>> {
+    c.xfixes_query_version(5, 0)?.reply()?;
+    c.damage_query_version(1, 1)?.reply()?;
+    let (d, region) = (c.generate_id()?, c.generate_id()?);
+    c.xfixes_create_region(region, &[])?.check()?;
+    c.damage_create(d, root, ReportLevel::NON_EMPTY)?.check()?;
+    Ok((d, region))
 }
 impl X11 {
     /// Puts back what our bar covers: the wallpaper and every other window there, from the lowest up.
@@ -340,23 +370,93 @@ fn classify(name: &str, w: usize, h: usize, xhot: usize, argb: &[u32]) -> Shape 
     }
 }
 impl X11 {
-    fn grab(&mut self, into: usize) -> Res<std::time::Instant> {
+    /// Whether the screen changed. Waits for that at most this long.
+    fn changed(&mut self, wait: Duration) -> Res<bool> {
+        let Some((d, region)) = self.watch else { return Ok(true) };
+        let lost = |_| "the display does not answer any more".to_string();
+        let end = Instant::now() + wait;
+        let mut any = false;
+        loop {
+            while let Some(e) = self.c.poll_for_event().map_err(lost)? {
+                any |= matches!(e, Event::DamageNotify(_));
+            }
+            let left = end.saturating_duration_since(Instant::now());
+            if any || left.is_zero() {
+                break;
+            }
+            let mut p = libc::pollfd { fd: self.c.stream().as_raw_fd(), events: libc::POLLIN, revents: 0 };
+            unsafe { libc::poll(&mut p, 1, left.as_millis().max(1) as i32) };
+        }
+        if any {
+            let ask = || -> Result<_, Box<dyn std::error::Error>> {
+                self.c.damage_subtract(d, 0u32, region)?;
+                Ok(self.c.xfixes_fetch_region(region)?.reply()?.extents)
+            };
+            let e = ask().map_err(|e| e.to_string())?;
+            let row = |y: i32| (y - self.a.y).clamp(0, self.a.h) as u16;
+            let (top, end) = (row(e.y as i32), row(e.y as i32 + e.height as i32));
+            let aside = e.x as i32 >= self.a.x + self.a.w || e.x as i32 + e.width as i32 <= self.a.x;
+            if top >= end || aside {
+                return Ok(false);
+            }
+            for s in &mut self.stale {
+                *s = if s.0 >= s.1 { (top, end) } else { (s.0.min(top), s.1.max(end)) };
+            }
+        }
+        Ok(any)
+    }
+    /// Reads the screen into this segment. None when it was told to stop. The flag says that nothing had announced a change.
+    fn grab(&mut self, into: usize) -> Res<Option<(Instant, bool)>> {
         self.cur = into;
         self.pacer.wait();
-        let (a, id) = (self.a, self.seg[into].id);
-        let at = std::time::Instant::now();
-        self.c
-            .shm_get_image(self.root, a.x as i16, a.y as i16, a.w as u16, a.h as u16, !0, ImageFormat::Z_PIXMAP.into(), id, 0)
-            .map_err(|e| e.to_string())?
-            .reply()
-            .map_err(|_| "the screen changed size; recording stopped".to_string())?;
+        let (mut quiet, since) = (false, Instant::now());
+        if self.watch.is_some() && self.look.blind.load(Relaxed) {
+            self.watch = None;
+        }
+        while !self.changed(Duration::from_millis(50))? {
+            if self.look.stop.load(Relaxed) {
+                return Ok(None);
+            }
+            // Now and then a look at everything, in case a change goes unannounced.
+            if since.elapsed() > Duration::from_secs(1) {
+                quiet = true;
+                break;
+            }
+        }
+        let a = self.a;
+        let (mut top, mut end) = self.stale[into];
+        if quiet || self.watch.is_none() {
+            (top, end) = (0, a.h as u16);
+        } else if let Some(b) = super::bar().filter(|_| self.clean) {
+            // What the bar covers is put together anew each time.
+            let row = |y: i32| (y - a.y).clamp(0, a.h) as u16;
+            (top, end) = (top.min(row(b.y - 1)), end.max(row(b.y + b.h + 1)));
+        }
+        self.stale[into] = (0, 0);
+        let at = Instant::now();
+        if top < end {
+            let from = top as u32 * a.w as u32 * 4;
+            self.c
+                .shm_get_image(self.root, a.x as i16, a.y as i16 + top as i16, a.w as u16, end - top, !0, ImageFormat::Z_PIXMAP.into(), self.seg[into].id, from)
+                .map_err(|e| e.to_string())?
+                .reply()
+                .map_err(|_| "the screen changed size; recording stopped".to_string())?;
+        }
+        let took = at.elapsed().as_micros() as u64;
+        self.look.looks.fetch_add(1, Relaxed);
+        self.look.rows.fetch_add((end - top.min(end)) as u64, Relaxed);
+        self.look.micros.fetch_add(took, Relaxed);
+        self.look.worst.fetch_max(took, Relaxed);
         if self.clean {
             let _ = self.remove_bar();
         }
         if self.cursor {
             self.draw_cursor();
         }
-        Ok(at)
+        if quiet && self.changed(Duration::ZERO)? {
+            quiet = false;
+        }
+        Ok(Some((at, quiet)))
     }
 }
 
@@ -364,35 +464,49 @@ impl X11 {
 struct Grabs {
     a: Area,
     seg: [Seg; SEGS],
-    full: Option<Receiver<Res<(usize, std::time::Instant)>>>,
+    full: Option<Receiver<Res<(usize, Instant, bool)>>>,
     free: Option<Sender<usize>>,
     /// The last picture that was different, to compare with.
     last: Option<usize>,
-    taken: Option<std::time::Instant>,
-    step: f64,
-    missed: u64,
+    taken: Option<Instant>,
+    /// How often the screen changed without saying so.
+    silent: u32,
+    look: Arc<Look>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 // The memory belongs to the thread, which lives longer than this side reads from it.
 unsafe impl Send for Grabs {}
 impl Grabs {
     fn new(mut x: X11, fps: u32) -> Self {
-        let (a, seg) = (x.a, x.seg);
+        let (a, seg, look) = (x.a, x.seg, x.look.clone());
+        let step = Duration::from_secs_f64(1.0 / fps as f64);
         let (free, empty) = std::sync::mpsc::channel();
         let (tx, full) = std::sync::mpsc::sync_channel(1);
         for i in 0..SEGS {
             let _ = free.send(i);
         }
         let thread = std::thread::spawn(move || {
+            let mut last: Option<Instant> = None;
             while let Ok(i) = empty.recv() {
-                let r = x.grab(i).map(|at| (i, at));
+                // Work on the last picture that went on for longer than a picture is shown.
+                if let Some(t) = last {
+                    x.look.missed.fetch_add((t.elapsed().as_secs_f64() / step.as_secs_f64()) as u64, Relaxed);
+                }
+                let r = match x.grab(i) {
+                    Ok(None) => break,
+                    Ok(Some((at, quiet))) => {
+                        last = Some(at);
+                        Ok((i, at, quiet))
+                    }
+                    Err(e) => Err(e),
+                };
                 let end = r.is_err();
                 if tx.send(r).is_err() || end {
                     break;
                 }
             }
         });
-        Grabs { a, seg, full: Some(full), free: Some(free), last: None, taken: None, step: 1.0 / fps as f64, missed: 0, thread: Some(thread) }
+        Grabs { a, seg, full: Some(full), free: Some(free), last: None, taken: None, silent: 0, look, thread: Some(thread) }
     }
     fn give_back(&self, i: usize) {
         if let Some(f) = &self.free {
@@ -406,10 +520,12 @@ impl Screen for Grabs {
     }
     fn next(&mut self, f: &mut dyn FnMut(Shot)) -> Res<bool> {
         let gone = || "the screen cannot be read any more".to_string();
-        let (i, at) = self.full.as_ref().ok_or_else(gone)?.recv().map_err(|_| gone())??;
-        if let Some(t) = self.taken.replace(at) {
-            self.missed += ((at - t).as_secs_f64() / self.step).round().max(1.0) as u64 - 1;
-        }
+        let (i, at, quiet) = match self.full.as_ref().ok_or_else(gone)?.recv_timeout(Duration::from_millis(100)) {
+            Ok(r) => r?,
+            Err(RecvTimeoutError::Timeout) => return Ok(false),
+            Err(_) => return Err(gone()),
+        };
+        self.taken = Some(at);
         // Only the segments that this side holds are read, and the thread does not write to those.
         let s = |i: usize| unsafe { std::slice::from_raw_parts(self.seg[i].ptr as *const u8, self.seg[i].len) };
         let now = s(i);
@@ -417,21 +533,31 @@ impl Screen for Grabs {
             self.give_back(i);
             return Ok(false);
         }
+        if quiet && self.last.is_some() {
+            self.silent += 1;
+            self.look.blind.store(self.silent > 1, Relaxed);
+        }
         f(Shot { w: self.a.w as usize, h: self.a.h as usize, data: now, stride: self.a.w as usize * 4, rgb: false });
         if let Some(l) = self.last.replace(i) {
             self.give_back(l);
         }
         Ok(true)
     }
-    fn taken(&self) -> Option<std::time::Instant> {
+    fn taken(&self) -> Option<Instant> {
         self.taken
     }
     fn missed(&self) -> u64 {
-        self.missed
+        self.look.missed.load(Relaxed)
+    }
+    fn report(&self) -> String {
+        let l = &self.look;
+        let n = l.looks.load(Relaxed).max(1);
+        format!("looked {n} times, {} of {} rows and {:.1} ms on average, {:.1} ms at worst{}", l.rows.load(Relaxed) / n, self.a.h, l.micros.load(Relaxed) as f64 / 1e3 / n as f64, l.worst.load(Relaxed) as f64 / 1e3, if l.blind.load(Relaxed) { ", changes unannounced" } else { "" })
     }
 }
 impl Drop for Grabs {
     fn drop(&mut self) {
+        self.look.stop.store(true, Relaxed);
         (self.full, self.free) = (None, None);
         if let Some(t) = self.thread.take() {
             let _ = t.join();

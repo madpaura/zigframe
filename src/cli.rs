@@ -173,6 +173,7 @@ fn record(args: &[String]) -> media::Res<()> {
     let n = stats.captured.load(Relaxed);
     println!("{}", serde_json::to_string(&m).unwrap());
     println!("frames {n}, dropped {}, convert {:.2} ms/frame, folder {}", stats.dropped.load(Relaxed), stats.busy_us.load(Relaxed) as f64 / 1000.0 / n.max(1) as f64, dir.display());
+    println!("{}", stats.report.lock().unwrap());
     err.map_or(Ok(()), Err)
 }
 

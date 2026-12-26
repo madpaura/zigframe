@@ -1,6 +1,6 @@
 [package]
 name = "zipreel"
-version = "0.5.1"
+version = "0.5.2"
 edition = "2024"
 license = "GPL-3.0-or-later"
 description = "Fast screen recorder and video editor"
@@ -27,7 +27,7 @@ base64 = "0.22"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 wgpu = { version = "30", default-features = false, features = ["std", "parking_lot", "vulkan", "wgsl"] }
-x11rb = { version = "0.14", features = ["shm", "xfixes", "randr", "composite"] }
+x11rb = { version = "0.14", features = ["shm", "xfixes", "randr", "composite", "damage"] }
 pulseaudio = "0.3"
 ashpd = { version = "0.14", default-features = false, features = ["tokio", "screencast"] }
 tokio = { version = "1", features = ["rt", "time"] }
