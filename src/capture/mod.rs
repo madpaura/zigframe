@@ -1,0 +1,90 @@
+//! Screen sources. Each backend hands packed 32-bit frames to a callback, only when something changed.
+use crate::media::Res;
+
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+pub use linux::*;
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+pub use windows::*;
+
+#[derive(Clone, Copy, Debug, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+pub struct Area {
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+}
+impl Area {
+    pub fn intersect(self, o: Area) -> Area {
+        let (x, y) = (self.x.max(o.x), self.y.max(o.y));
+        let (r, b) = ((self.x + self.w).min(o.x + o.w), (self.y + self.h).min(o.y + o.h));
+        Area { x, y, w: ((r - x).max(0)) & !1, h: ((b - y).max(0)) & !1 }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Monitor {
+    pub name: String,
+    pub area: Area,
+    /// GPU duplication output (Windows).
+    pub output: Option<i32>,
+}
+#[derive(Clone, Debug, PartialEq)]
+pub struct Window {
+    pub title: String,
+    pub area: Area,
+}
+#[derive(Clone, Debug, Default)]
+pub struct Targets {
+    pub monitors: Vec<Monitor>,
+    pub windows: Vec<Window>,
+    /// The desktop shows its own picker (Wayland), so the lists are empty.
+    pub system_picker: bool,
+}
+impl Targets {
+    pub fn bounds(&self) -> Area {
+        let mut it = self.monitors.iter().map(|m| m.area);
+        let Some(f) = it.next() else { return Area::default() };
+        it.fold(f, |a, b| {
+            let (x, y) = (a.x.min(b.x), a.y.min(b.y));
+            Area { x, y, w: (a.x + a.w).max(b.x + b.w) - x, h: (a.y + a.h).max(b.y + b.h) - y }
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Shot<'a> {
+    pub w: usize,
+    pub h: usize,
+    pub data: &'a [u8],
+    pub stride: usize,
+    pub rgb: bool,
+}
+
+pub trait Screen: Send {
+    /// Blocks for at most ~1/fps. Returns false when nothing changed.
+    fn next(&mut self, f: &mut dyn FnMut(Shot)) -> Res<bool>;
+}
+
+/// Keeps a steady capture rhythm without drifting.
+pub struct Pacer {
+    next: std::time::Instant,
+    step: std::time::Duration,
+}
+impl Pacer {
+    pub fn new(fps: u32) -> Self {
+        Pacer { next: std::time::Instant::now(), step: std::time::Duration::from_secs_f64(1.0 / fps as f64) }
+    }
+    pub fn wait(&mut self) {
+        let now = std::time::Instant::now();
+        if self.next > now {
+            std::thread::sleep(self.next - now);
+        } else if now - self.next > self.step * 3 {
+            self.next = now;
+        }
+        self.next += self.step;
+    }
+}

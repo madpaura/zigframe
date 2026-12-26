@@ -1,0 +1,49 @@
+[package]
+name = "zipreel"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+description = "Fast screen recorder and video editor"
+
+[dependencies]
+eframe = { version = "0.38", default-features = false, features = ["glow", "x11", "wayland", "clipboard", "links", "default_fonts"] }
+egui = "0.38"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rayon = "1"
+memmap2 = "0.9"
+cosmic-text = "0.19"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "bmp"] }
+nnnoiseless = { version = "0.5", default-features = false }
+ebur128 = "0.1"
+rfd = "0.18"
+global-hotkey = "0.11"
+dirs = "6"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+crossbeam-channel = "0.5"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+x11rb = { version = "0.14", features = ["shm", "xfixes", "randr"] }
+pulseaudio = "0.3"
+ashpd = { version = "0.14", default-features = false, features = ["tokio", "screencast"] }
+tokio = { version = "1", features = ["rt", "time"] }
+futures = "0.3"
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+cpal = "0.18"
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_UI_WindowsAndMessaging", "Win32_UI_HiDpi", "Win32_Graphics_Dwm", "Win32_System_Threading"] }
+
+[build-dependencies]
+cc = "1"
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+strip = true
+panic = "abort"
+
+[profile.dev]
+opt-level = 1
+[profile.dev.package."*"]
+opt-level = 3
