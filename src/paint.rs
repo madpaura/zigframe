@@ -107,11 +107,34 @@ pub fn glow(d: &mut Yuv, x: f64, y: f64, r: f64, strength: f64, color: [u8; 3]) 
 }
 /// Darkens everything in `area` except the surroundings of a point.
 pub fn spotlight(d: &mut Yuv, area: RectF, x: f64, y: f64, r: f64, strength: f64) {
-    let (x, y, r) = (x as f32, y as f32, r as f32);
-    paint(d, area, [0; 3], |px, py| {
-        let k = ((((px - x).powi(2) + (py - y).powi(2)).sqrt() / r - 1.0) / 0.25).clamp(0.0, 1.0);
-        k * strength as f32
-    });
+    let even = |v: f64, m: usize| (v.clamp(0.0, m as f64) as usize) & !1;
+    let (x0, x1, y0, y1) = (even(area.x, d.w), even(area.x + area.w + 1.0, d.w), even(area.y, d.h), even(area.y + area.h + 1.0, d.h));
+    if x1 <= x0 || y1 <= y0 {
+        return;
+    }
+    let (x, y, r, w) = (x as f32, y as f32, r as f32, d.w);
+    let far = r * 1.25;
+    for (p, c, k) in [(&mut d.y, 16.0, 1), (&mut d.u, 128.0, 2), (&mut d.v, 128.0, 2)] {
+        let (w, x0, x1, kf) = (w / k, x0 / k, x1 / k, k as f32);
+        // Away from the light the darkening is the same everywhere, which is most of the picture.
+        let (keep, add) = (((1.0 - strength) * 256.0) as u32, (c * strength * 256.0) as u32 + 128);
+        p[y0 / k * w..y1 / k * w].par_chunks_mut(w * 16).enumerate().for_each(|(i, rows)| {
+            for (j, l) in rows.chunks_mut(w).enumerate() {
+                let dy = ((y0 / k + i * 16 + j) as f32 + 0.5) * kf - y;
+                let half = (far * far - dy * dy).max(0.0).sqrt();
+                let a = (((x - half) / kf) as usize).clamp(x0, x1);
+                let b = (((x + half) / kf).max(0.0) as usize + 1).clamp(a, x1);
+                let flat = |v: &mut [u8]| v.iter_mut().for_each(|v| *v = ((*v as u32 * keep + add) >> 8) as u8);
+                flat(&mut l[x0..a]);
+                flat(&mut l[b..x1]);
+                for (n, v) in l[a..b].iter_mut().enumerate() {
+                    let dx = ((a + n) as f32 + 0.5) * kf - x;
+                    let e = (((dx * dx + dy * dy).sqrt() / r - 1.0) / 0.25).clamp(0.0, 1.0) * strength as f32;
+                    *v = (*v as f32 + (c as f32 - *v as f32) * e + 0.5) as u8;
+                }
+            }
+        });
+    }
 }
 
 const ARROW: [[f32; 2]; 7] = [[0.0, 0.0], [0.0, 0.80], [0.185, 0.635], [0.31, 0.925], [0.435, 0.87], [0.31, 0.59], [0.555, 0.565]];

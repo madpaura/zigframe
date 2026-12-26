@@ -19,10 +19,12 @@ The files are not code-signed, so SmartScreen shows a warning the first time: ch
 - Whole screen, one window, or an area you drag
 - Microphone and computer sound, kept as separate tracks
 - Camera, kept as a separate video so you can move or hide it later
+- The mouse is recorded separately, so its size and effects can be changed later
 - 30 or 60 fps, pause and resume, countdown
 - `Ctrl+Alt+R` starts and stops, `Ctrl+Alt+P` pauses
 
-On Wayland the desktop shows its own dialog to pick the screen. Wayland does not let apps claim global
+On Wayland, clicks are private to each app, so *Zoom on clicks* needs X11 or Windows; following the mouse works
+on GNOME and KDE. The desktop shows its own dialog to pick the screen. Wayland does not let apps claim global
 shortcuts, so bind `zipreel toggle` and `zipreel pause` to keys in your desktop settings.
 
 If the app or the computer goes down while recording, the take is under *Recent* the next time you open Zipreel.
@@ -31,9 +33,12 @@ If the app or the computer goes down while recording, the take is under *Recent*
 
 - Split, trim, reorder, change speed (voices keep their pitch), fade
 - **Remove pauses:** finds the silent parts and cuts them all at once
+- **Follow the mouse:** zoom in on every click, or glide after the mouse all the time
+- Pointer size and smoothing, click rings and ripples, glow, spotlight, hide when it rests
 - Titles, name tags and captions; zoom in on a spot; blur something private
-- Camera as a circle, rounded or square, side by side, or full screen
-- Backgrounds, borders and rounded corners
+- Camera as a circle, rounded or square, side by side, or full screen: any size and place, five
+  formats, outline, shadow, mirror, zoom
+- Backgrounds: ready-made, your own colours, a picture, or the blurred screen, with border, corners and shadow
 - Music that gets quieter while you talk
 - Background noise removal
 - Chapters, copied in the form YouTube reads
@@ -52,7 +57,8 @@ If the app or the computer goes down while recording, the take is under *Recent*
 
 ## Export
 
-MP4 (H.264 and AAC) from 720p to 4K, in 16:9, 9:16 for Shorts, or 1:1. Sound is matched to YouTube's
+MP4 (H.264 and AAC) from 480p to 4K, in 16:9, 9:16 for Shorts, or 1:1. Choose a quality from 0 to 100 and see
+the file size it will give, or set the largest file you want. Sound is matched to YouTube's
 loudness of -14 LUFS. NVIDIA, AMD and Intel video encoders are used when they work, otherwise the CPU.
 
 ## Build it yourself
