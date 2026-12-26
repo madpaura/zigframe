@@ -1,9 +1,15 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 mod audio;
 mod capture;
+mod export;
 mod media;
+mod mixer;
+mod project;
 mod record;
+mod render;
 mod scale;
+mod text;
+mod wave;
 mod cli;
 
 fn main() {
