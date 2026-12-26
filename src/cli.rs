@@ -1,6 +1,6 @@
 //! Command line entry points, also used for automated checks.
 use crate::{audio, capture, export, media, project::*, record, wave};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 fn opt<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
@@ -31,6 +31,10 @@ pub fn run(args: &[String]) -> Option<i32> {
             }
             p.save(&file)
         })(),
+        "dry" => match &args[1..] {
+            [i, o] => crate::sounds::dry(Path::new(i), Path::new(o)),
+            _ => Err("usage: zipreel dry IN.wav OUT.wav".into()),
+        },
         "captions" => captions(&args[1..]),
         "listen" => listen(&args[1..]),
         "still" => still(&args[1..]),
@@ -128,7 +132,7 @@ fn record(args: &[String]) -> media::Res<()> {
     let sys = has(args, "--system").then(|| audio::Input::open("", true));
     let cam = has(args, "--camera").then(|| capture::cameras().first().map(|c| record::Camera::open(&c.0, || {}))).flatten();
     let dir = opt(args, "--out").map(PathBuf::from).unwrap_or_else(|| record::new_dir(&std::env::temp_dir(), "Recording"));
-    let setup = record::Setup { dir, area, monitors: t.monitors, fps: opt(args, "--fps").and_then(|s| s.parse().ok()).unwrap_or(60), cursor: true, codec, portal_token: None };
+    let setup = record::Setup { dir, area, monitors: t.monitors, keys: has(args, "--keys"), fps: opt(args, "--fps").and_then(|s| s.parse().ok()).unwrap_or(60), cursor: true, codec, portal_token: None };
     let r = record::Recording::start(setup, mic.as_ref(), sys.as_ref(), cam.as_ref())?;
     println!("recording to {} with {}", r.dir.display(), r.codec.label);
     let pause = opt(args, "--pause-at").and_then(|s| s.parse::<f64>().ok());

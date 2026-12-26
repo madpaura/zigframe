@@ -25,6 +25,21 @@ pub fn said(p: &Project) -> Vec<Said<'_>> {
             }
         }
     }
+    // Voice-over speaks too.
+    let clips = v.len();
+    for o in &p.overlays {
+        let Kind::Audio { media, src_in, .. } = o.kind else { continue };
+        let Some(t) = p.media(media).filter(|m| m.mic.is_some()).and_then(|m| m.words.as_ref()) else { continue };
+        for (i, w) in t.words.iter().enumerate() {
+            let mid = (w.a + w.b) / 2.0;
+            if mid >= src_in && mid < src_in + o.dur {
+                v.push(Said { a: o.start + w.a - src_in, b: o.start + w.b - src_in, word: w, media, i });
+            }
+        }
+    }
+    if v.len() > clips {
+        v.sort_by(|a, b| a.a.total_cmp(&b.a));
+    }
     v
 }
 

@@ -143,6 +143,61 @@ fn x11_pointer(a: Area) -> Result<PointerReader, Box<dyn std::error::Error>> {
         Some(Pointer { x: (p.root_x as i32 - a.x) as f64 / a.w as f64, y: (p.root_y as i32 - a.y) as f64 / a.h as f64, shape, down })
     }))
 }
+/// Which keys are held, by the names printed on them. None on Wayland, which keeps the keyboard private.
+pub fn keys() -> Option<crate::keys::KeyReader> {
+    if is_wayland() {
+        return None;
+    }
+    x11_keys().ok()
+}
+fn x11_keys() -> Result<crate::keys::KeyReader, Box<dyn std::error::Error>> {
+    let (c, _) = x11rb::connect(None)?;
+    let (lo, hi) = (c.setup().min_keycode, c.setup().max_keycode);
+    let m = c.get_keyboard_mapping(lo, hi - lo + 1)?.reply()?;
+    let n = m.keysyms_per_keycode as usize;
+    let syms: Vec<u32> = m.keysyms.chunks(n.max(1)).map(|k| k[0]).collect();
+    Ok(Box::new(move || {
+        let k = c.query_keymap().ok()?.reply().ok()?.keys;
+        let mut h = crate::keys::Held::default();
+        for code in lo as usize..=hi as usize {
+            if k[code / 8] >> (code % 8) & 1 == 0 {
+                continue;
+            }
+            match syms[code - lo as usize] {
+                0xffe1 | 0xffe2 => h.shift = true,
+                0xffe3 | 0xffe4 => h.ctrl = true,
+                0xffe7..=0xffea => h.alt = true,
+                0xffeb | 0xffec => h.logo = true,
+                s => h.keys.extend(key_name(s)),
+            }
+        }
+        Some(h)
+    }))
+}
+fn key_name(s: u32) -> Option<String> {
+    Some(match s {
+        0x21..=0x7e => char::from(s as u8).to_ascii_uppercase().to_string(),
+        0x20 => "Space".into(),
+        0xff0d | 0xff8d => "Enter".into(),
+        0xff09 => "Tab".into(),
+        0xff1b => "Esc".into(),
+        0xff08 => "Backspace".into(),
+        0xffff => "Delete".into(),
+        0xff50 => "Home".into(),
+        0xff51 => "Left".into(),
+        0xff52 => "Up".into(),
+        0xff53 => "Right".into(),
+        0xff54 => "Down".into(),
+        0xff55 => "Page Up".into(),
+        0xff56 => "Page Down".into(),
+        0xff57 => "End".into(),
+        0xff63 => "Insert".into(),
+        0xff61 => "Print".into(),
+        0xff67 => "Menu".into(),
+        0xffbe..=0xffc9 => format!("F{}", s - 0xffbd),
+        _ => return None,
+    })
+}
 /// Themes name their cursors; when one does not, its outline tells a text cursor from an arrow.
 fn classify(name: &str, w: usize, h: usize, xhot: usize, argb: &[u32]) -> Shape {
     match name {

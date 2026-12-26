@@ -51,6 +51,9 @@ pub struct Manifest {
     pub mouse: bool,
     #[serde(default = "yes")]
     pub show_mouse: bool,
+    /// `keys.txt` holds the shortcuts that were pressed.
+    #[serde(default)]
+    pub keys: bool,
     /// Trim suggestion: the moment the user came back to Zipreel to press stop.
     pub good_until: Option<f64>,
 }
@@ -243,6 +246,8 @@ pub struct Setup {
     pub monitors: Vec<capture::Monitor>,
     pub fps: u32,
     pub cursor: bool,
+    /// Write down shortcuts.
+    pub keys: bool,
     pub codec: Codec,
     pub portal_token: Option<String>,
 }
@@ -269,6 +274,7 @@ pub struct Recording {
     system: Option<Arc<Mutex<Option<Wav>>>>,
     mouse: Option<JoinHandle<()>>,
     show_mouse: bool,
+    keys: Option<JoinHandle<()>>,
 }
 
 fn attach(i: &Input, path: &Path, clock: &Arc<Clock>, err: &Arc<Mutex<Option<String>>>) -> Res<Arc<Mutex<Option<Wav>>>> {
@@ -314,6 +320,65 @@ fn follow_mouse(mut read: capture::PointerReader, path: &Path, clock: Arc<Clock>
     }))
 }
 
+/// Writes "milliseconds shortcut" for every shortcut and special key.
+fn follow_keys(mut read: crate::keys::KeyReader, path: &Path, clock: Arc<Clock>, stop: Arc<AtomicBool>) -> Res<JoinHandle<()>> {
+    let mut f = File::create(path).map_err(|e| format!("cannot write the recording: {e}"))?;
+    Ok(std::thread::spawn(move || {
+        let mut w = crate::keys::Watch::default();
+        while !stop.load(Relaxed) {
+            if let Some(h) = read() {
+                let new = w.see(&h);
+                if !clock.paused() {
+                    for k in new {
+                        let _ = writeln!(f, "{} {k}", (clock.now() * 1000.0) as u64);
+                    }
+                }
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }))
+}
+
+/// A voice being recorded in the editor.
+pub struct Take {
+    pub clock: Arc<Clock>,
+    pub path: PathBuf,
+    input: Input,
+    wav: Arc<Mutex<Option<Wav>>>,
+    error: Arc<Mutex<Option<String>>>,
+}
+impl Take {
+    pub fn start(mic: &str, path: &Path) -> Res<Take> {
+        if let Some(d) = path.parent() {
+            std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
+        }
+        let input = Input::open(mic, false);
+        input.wait_live(Duration::from_secs(3));
+        if let Some(e) = input.error() {
+            return Err(e);
+        }
+        let (clock, error) = (Arc::new(Clock::new()), Arc::default());
+        let wav = attach(&input, path, &clock, &error)?;
+        Ok(Take { clock, path: path.to_path_buf(), input, wav, error })
+    }
+    pub fn level(&self) -> f32 {
+        self.input.level()
+    }
+    /// Returns the length.
+    pub fn finish(self) -> Res<f64> {
+        self.clock.pause(true);
+        self.input.set_sink(None);
+        let len = self.clock.now();
+        if let Some(w) = self.wav.lock().unwrap().take() {
+            w.finish(len).map_err(|e| format!("could not finish the sound: {e}"))?;
+        }
+        match self.error.lock().unwrap().take() {
+            Some(e) => Err(e),
+            None => Ok(len),
+        }
+    }
+}
+
 impl Recording {
     /// Blocks while the desktop's picker is open (Wayland); call from a worker thread.
     pub fn start(s: Setup, mic: Option<&Input>, system: Option<&Input>, camera: Option<&Camera>) -> Res<Recording> {
@@ -321,7 +386,7 @@ impl Recording {
         let r = Self::start_in(&s, mic, system, camera);
         if r.is_err() {
             // Nothing was recorded: leave no half-made folder behind.
-            for f in ["screen.mkv", "camera.mkv", "mic.wav", "system.wav", "mouse.txt"] {
+            for f in ["screen.mkv", "camera.mkv", "mic.wav", "system.wav", "mouse.txt", "keys.txt"] {
                 let _ = std::fs::remove_file(s.dir.join(f));
             }
             let _ = std::fs::remove_dir(&s.dir);
@@ -357,8 +422,9 @@ impl Recording {
         let system = system.map(|i| attach(i, &s.dir.join("system.wav"), &clock, &error)).transpose()?;
         let (stop, stats): (Arc<AtomicBool>, Arc<Stats>) = Default::default();
         let mouse = src.pointer().map(|p| follow_mouse(p, &s.dir.join("mouse.txt"), clock.clone(), stop.clone())).transpose()?;
+        let keys = capture::keys().filter(|_| s.keys).map(|k| follow_keys(k, &s.dir.join("keys.txt"), clock.clone(), stop.clone())).transpose()?;
         // Written up front so a crash still leaves a recoverable recording.
-        let m = Manifest { duration: 0.0, width: size.0 as u32, height: size.1 as u32, fps: s.fps, camera: cam, mic: mic.is_some(), system: system.is_some(), mouse: mouse.is_some(), show_mouse: s.cursor, good_until: None };
+        let m = Manifest { duration: 0.0, width: size.0 as u32, height: size.1 as u32, fps: s.fps, camera: cam, mic: mic.is_some(), system: system.is_some(), mouse: mouse.is_some(), show_mouse: s.cursor, keys: keys.is_some(), good_until: None };
         save_manifest(&s.dir, &m)?;
         clock.pause(false);
         let _ = sink.tx.send((first.clone(), 0));
@@ -419,7 +485,7 @@ impl Recording {
             }
             sink.finish()
         });
-        Ok(Recording { dir: s.dir.clone(), clock, stats, codec, portal_token: token, error, fps: s.fps, size, cam, stop, screen, mic, system, mouse, show_mouse: s.cursor })
+        Ok(Recording { dir: s.dir.clone(), clock, stats, codec, portal_token: token, error, fps: s.fps, size, cam, stop, screen, mic, system, mouse, show_mouse: s.cursor, keys })
     }
 
     pub fn stop(self, mic: Option<&Input>, system: Option<&Input>, camera: Option<&Camera>, good_until: Option<f64>) -> Res<Manifest> {
@@ -439,7 +505,8 @@ impl Recording {
             }
         }
         let mouse = self.mouse.map(|t| t.join()).is_some();
-        let m = Manifest { duration, width: self.size.0 as u32, height: self.size.1 as u32, fps: self.fps, camera: self.cam, mic: self.mic.is_some(), system: self.system.is_some(), mouse, show_mouse: self.show_mouse, good_until };
+        let keys = self.keys.map(|t| t.join()).is_some();
+        let m = Manifest { duration, width: self.size.0 as u32, height: self.size.1 as u32, fps: self.fps, camera: self.cam, mic: self.mic.is_some(), system: self.system.is_some(), mouse, show_mouse: self.show_mouse, keys, good_until };
         save_manifest(&self.dir, &m)?;
         res.map(|_| m)
     }

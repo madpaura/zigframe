@@ -319,16 +319,18 @@ impl App {
             b(ui, len > 0.0, "Split", "Cut at the playhead (S). Q and W trim before and after it.", "split");
             b(ui, len > 0.0, "Freeze", "Hold the picture at the playhead for two seconds", "freeze");
             b(ui, true, "Delete", "Remove the selection and close the gap (Del)", "del");
-            b(ui, len > 0.0, "Remove pauses", "Find silent stretches and cut them all at once", "pauses");
+            b(ui, len > 0.0, "Pauses", "Find silent stretches and cut them all at once", "pauses");
             ui.separator();
-            b(ui, len > 0.0, "+ Text", "Title, name tag or caption", "text");
-            b(ui, len > 0.0, "+ Shape", "Arrow, box, highlight or step number", "shape");
-            b(ui, len > 0.0, "+ Zoom", "Zoom in on part of the screen", "zoom");
-            b(ui, len > 0.0, "Mouse", "Follow the mouse, zoom on clicks, pointer size and effects", "mouse");
-            b(ui, len > 0.0, "+ Blur", "Hide something private", "blur");
+            b(ui, len > 0.0, "Text", "Title, name tag or caption", "text");
+            b(ui, len > 0.0, "Shape", "Arrow, box, highlight or step number", "shape");
+            b(ui, len > 0.0, "Zoom", "Zoom in on part of the screen", "zoom");
+            b(ui, len > 0.0, "Blur", "Hide something private", "blur");
+            b(ui, len > 0.0, "Chapter", "Mark a YouTube chapter here (M)", "mark");
+            b(ui, true, "Media", "Add video, music or a logo", "media");
+            ui.separator();
+            b(ui, len > 0.0, "Mouse", "Follow the mouse, zoom on clicks, pointer and shortcuts", "mouse");
             b(ui, len > 0.0, "Captions", "Captions, subtitles, and cutting the video by its words", "words");
-            b(ui, len > 0.0, "+ Chapter", "Mark a YouTube chapter here (M)", "mark");
-            b(ui, true, "+ Media", "Add video, music or a logo", "media");
+            b(ui, len > 0.0, "Sound", "Record your voice, sound effects, equaliser and levels", "sound");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.add_space(8.0);
                 if let Some(d) = &mut self.doc {
@@ -360,10 +362,14 @@ impl App {
             "zoom" => self.add_overlay(4.0, Kind::zoom(1.8, false)),
             "blur" => self.add_overlay(4.0, Kind::Blur { x: 0.35, y: 0.4, w: 0.3, h: 0.12 }),
             "mark" => self.add_marker(),
-            "mouse" | "words" => {
+            "mouse" | "words" | "sound" => {
                 if let Some(d) = &mut self.doc {
                     (d.sel, d.pauses) = (Sel::None, None);
-                    let to = if act == "mouse" { Side::Mouse } else { Side::Words };
+                    let to = match act {
+                        "mouse" => Side::Mouse,
+                        "words" => Side::Words,
+                        _ => Side::Sound,
+                    };
                     d.side = if d.side == to { Side::Project } else { to };
                 }
             }
@@ -539,6 +545,8 @@ impl App {
             return;
         } else if d.side == Side::Words {
             return self.words_panel(ui);
+        } else if d.side == Side::Sound {
+            return self.sound_panel(ui);
         }
         let slider = |ui: &mut Ui, l: &str, v: &mut f64, r: std::ops::RangeInclusive<f64>, pct: bool| {
             ui.horizontal(|ui| {
@@ -927,11 +935,6 @@ impl App {
                 }
                 heading(ui, "MOTION");
                 ui.checkbox(&mut l.motion_blur, "Motion blur").on_hover_text("Smears fast moves like a film camera. Exports take longer where something moves.");
-                heading(ui, "SOUND MIX");
-                gain(ui, "Voice", &mut d.p.mix.mic);
-                gain(ui, "Computer", &mut d.p.mix.system);
-                ui.checkbox(&mut d.p.mix.denoise, "Remove background noise from voice");
-                ui.checkbox(&mut d.p.mix.loudness, "Match YouTube loudness on export");
                 if !d.p.markers.is_empty() {
                     heading(ui, "CHAPTERS");
                     let mut del = None;
@@ -1050,6 +1053,9 @@ fn mouse_panel(ui: &mut Ui, d: &mut Doc) -> bool {
     pct(ui, "Smoothing", &mut p.smooth, 0.0..=100.0);
     heading(ui, "CLICKS");
     choice(ui, &mut p.click, &[(Click::None, "None"), (Click::Ring, "Ring"), (Click::Ripple, "Ripple")]);
+    let mut loud = p.sound as f64;
+    pct(ui, "Sound", &mut loud, 0.0..=100.0);
+    p.sound = loud as f32;
     heading(ui, "HIGHLIGHT");
     choice(ui, &mut p.highlight, &[(Highlight::None, "None"), (Highlight::Glow, "Glow"), (Highlight::Spotlight, "Spotlight")]);
     if p.click != Click::None || p.highlight == Highlight::Glow {
@@ -1057,6 +1063,18 @@ fn mouse_panel(ui: &mut Ui, d: &mut Doc) -> bool {
             ui.label(RichText::new("Colour").color(DIM));
             ui.color_edit_button_srgb(&mut p.color);
         });
+    }
+    if d.p.media.iter().any(|m| m.keys.is_some()) {
+        let k = &mut d.p.keys;
+        heading(ui, "SHORTCUTS YOU PRESSED");
+        ui.checkbox(&mut k.show, "Show them");
+        if k.show {
+            ui.checkbox(&mut k.only_shortcuts, "Leave out single keys like Enter");
+            choice(ui, &mut k.light, &[(false, "Dark"), (true, "Light")]);
+            pct(ui, "Size", &mut k.size, 2.0..=12.0);
+            pct(ui, "Across", &mut k.x, 5.0..=95.0);
+            pct(ui, "Height", &mut k.y, 5.0..=95.0);
+        }
     }
     pick
 }

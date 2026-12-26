@@ -32,7 +32,7 @@ pub struct Renderer {
     photo: Option<(PathBuf, Option<image::RgbImage>)>,
     person: crate::person::Finder,
     /// Captions, with what they were made from.
-    lines: Option<(Vec<Clip>, Vec<usize>, usize, Vec<crate::captions::Line>)>,
+    lines: Option<((Vec<Clip>, Vec<(Id, u64, u64)>), Vec<usize>, usize, Vec<crate::captions::Line>)>,
     tick: u64,
     /// Export quality scaling.
     pub sharp: bool,
@@ -539,6 +539,9 @@ impl Renderer {
                 _ => {}
             }
         }
+        if p.keys.show {
+            self.keys(p, t, &mut out);
+        }
         if p.captions.show {
             self.captions(p, t, &mut out);
         }
@@ -547,14 +550,75 @@ impl Renderer {
         out
     }
 
+    /// The shortcut that was just pressed, as key caps.
+    fn keys(&mut self, p: &Project, t: f64, out: &mut Yuv) {
+        const HOLD: f64 = 1.5;
+        let Some((i, start)) = p.clip_at(t) else { return };
+        let c = &p.clips[i];
+        let Some(l) = p.media(c.media).and_then(|m| m.keys.as_ref()).and_then(|f| crate::keys::get(f)) else { return };
+        let src = c.src(t - start);
+        let Some((at, keys, n)) = crate::keys::at(&l, src, HOLD * c.rate(t - start).max(0.1)) else { return };
+        if at < c.src_in || (p.keys.only_shortcuts && keys.len() < 2) {
+            return;
+        }
+        let since = t - start - c.when(at);
+        let fade = ((HOLD - since) / 0.3).clamp(0.0, 1.0);
+        // Key caps go down and come back up.
+        let push = (1.0 - (since / 0.16).min(1.0)) * 0.10;
+        let (fw, fh) = (out.w as f64, out.h as f64);
+        let k = &p.keys;
+        let h = k.size * fw.min(fh) * 1.5;
+        let px = (h * 0.44) as f32;
+        let (face, side, ink) = if k.light { ([246, 247, 249], [186, 190, 198], [36, 40, 48]) } else { ([48, 52, 62], [22, 24, 30], [244, 245, 248]) };
+        let mut names: Vec<String> = keys.iter().map(|k| match *k {
+            "Up" => "↑".into(),
+            "Down" => "↓".into(),
+            "Left" => "←".into(),
+            "Right" => "→".into(),
+            k => k.to_string(),
+        }).collect();
+        if n > 1 {
+            names.push(format!("×{n}"));
+        }
+        let look = TextLook { shadow: false, ..Default::default() };
+        let cap = |s: &mut Self, name: &str, ink: [u8; 3]| s.sprite(format!("k{px}{ink:?}{name}"), |f| Some(f.write(&[(name, ink)], &Style { look: &look, px, max_w: 4000.0, backing: false }))).w as f64;
+        let gap = h * 0.14;
+        let widths: Vec<f64> = names.iter().map(|n| (cap(self, n, ink) + h * 0.35).max(h)).collect();
+        let total = widths.iter().sum::<f64>() + gap * (names.len() - 1) as f64;
+        // Stay clear of the captions.
+        let y = if p.captions.show && (k.y - p.captions.y).abs() < 0.1 { p.captions.y - 0.05 - p.captions.size - k.size } else { k.y };
+        let mut x = (k.x * fw - total / 2.0).clamp(h * 0.3, (fw - total - h * 0.3).max(h * 0.3));
+        let top = (y * fh - h / 2.0 + push * h).clamp(0.0, fh - h * 1.2);
+        for (i, name) in names.iter().enumerate() {
+            let w = widths[i];
+            let count = n > 1 && i + 1 == names.len();
+            if !count {
+                let r = RectF::new(x, top, w, h);
+                let low = RectF { y: r.y + h * (0.10 - push * 0.9), ..r };
+                let rad = (h * 0.2) as f32;
+                let bb = RectF::new(x - h * 0.3, top - h * 0.3, w + h * 0.6, h * 1.8);
+                let f = fade as f32;
+                paint::paint(out, bb, [0; 3], |x, y| { let k = (1.0 - paint::rounded(x, y, low, rad) / (h * 0.25) as f32).clamp(0.0, 1.0); k * k * 0.35 * f });
+                paint::paint(out, bb, side, |x, y| (0.5 - paint::rounded(x, y, low, rad)).clamp(0.0, 1.0) * f);
+                paint::paint(out, bb, face, |x, y| (0.5 - paint::rounded(x, y, r, rad)).clamp(0.0, 1.0) * f);
+            }
+            let ink = if count { [255; 3] } else { ink };
+            cap(self, name, ink);
+            let s = self.sprite(format!("k{px}{ink:?}{name}"), |_| None);
+            s.draw(out, (x + (w - s.w as f64) / 2.0) as i64, (top + (h - s.h as f64) / 2.0) as i64, fade as f32);
+            x += w + gap;
+        }
+    }
+
     fn captions(&mut self, p: &Project, t: f64, out: &mut Yuv) {
         let c = &p.captions;
         let single = c.karaoke == Karaoke::Single;
         let most = if single { 1 } else { c.most };
         // Worked out again only when the cut or the words change.
         let words: Vec<usize> = p.media.iter().map(|m| m.words.as_ref().map_or(0, |w| Arc::as_ptr(w) as usize)).collect();
-        if self.lines.as_ref().is_none_or(|l| l.0 != p.clips || l.1 != words || l.2 != most) {
-            self.lines = Some((p.clips.clone(), words, most, crate::captions::lines(p, most)));
+        let voices: Vec<(Id, u64, u64)> = p.overlays.iter().filter_map(|o| if let Kind::Audio { media, src_in, .. } = o.kind { Some((media, (o.start - src_in).to_bits(), o.end().to_bits())) } else { None }).collect();
+        if self.lines.as_ref().is_none_or(|l| l.0.0 != p.clips || l.0.1 != voices || l.1 != words || l.2 != most) {
+            self.lines = Some(((p.clips.clone(), voices), words, most, crate::captions::lines(p, most)));
         }
         let lines = &self.lines.as_ref().unwrap().3;
         let i = lines.partition_point(|l| l.a <= t);

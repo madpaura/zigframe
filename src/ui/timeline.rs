@@ -406,7 +406,7 @@ fn paint_overlay(p: &egui::Painter, proj: &Project, o: &Overlay, r: Rect, vis: R
         Kind::Blur { .. } => "Blur".into(),
         Kind::Audio { media, src_in, volume, .. } => {
             let m = proj.media(*media);
-            if let Some(f) = m.and_then(|m| m.system.as_ref()) {
+            if let Some(f) = m.and_then(|m| m.mic.as_ref().or(m.system.as_ref())) {
                 let per_pt = o.dur / r.width().max(1.0) as f64;
                 paint_wave(p, f, vis.shrink2(vec2(0.0, 2.0)), src_in + (vis.left() - r.left()) as f64 * per_pt, per_pt, *volume, Color32::from_white_alpha(70));
             }

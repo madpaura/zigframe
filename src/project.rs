@@ -48,9 +48,15 @@ pub struct Media {
     /// The pointer's path, when the picture does not show the pointer itself.
     #[serde(default)]
     pub mouse: Option<PathBuf>,
+    /// The shortcuts that were pressed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keys: Option<PathBuf>,
     /// 48 kHz stereo WAV files, read straight from disk.
     pub mic: Option<PathBuf>,
     pub mic_clean: Option<PathBuf>,
+    /// The clean voice without the echo of the room.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mic_dry: Option<PathBuf>,
     pub system: Option<PathBuf>,
     /// What was said, once someone asked for it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -574,12 +580,36 @@ pub struct Mix {
     pub mic: f32,
     pub system: f32,
     pub denoise: bool,
+    /// Take the echo of the room off the voice.
+    pub echo: bool,
+    /// Equaliser for the voice: low, middle and high, in decibels.
+    pub eq: [f32; 3],
+    /// Evens out loud and quiet words, 0 to 1.
+    pub level: f32,
     /// Bring the export to YouTube's playback loudness (-14 LUFS).
     pub loudness: bool,
 }
 impl Default for Mix {
     fn default() -> Self {
-        Mix { mic: 1.0, system: 1.0, denoise: true, loudness: true }
+        Mix { mic: 1.0, system: 1.0, denoise: true, echo: false, eq: [0.0; 3], level: 0.0, loudness: true }
+    }
+}
+
+/// How pressed shortcuts are shown.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct KeyLook {
+    pub show: bool,
+    pub x: f64,
+    pub y: f64,
+    pub size: f64,
+    pub light: bool,
+    /// Only shortcuts, not keys like Enter on their own.
+    pub only_shortcuts: bool,
+}
+impl Default for KeyLook {
+    fn default() -> Self {
+        KeyLook { show: true, x: 0.5, y: 0.9, size: 0.05, light: false, only_shortcuts: false }
     }
 }
 
@@ -594,6 +624,7 @@ pub struct Project {
     pub mix: Mix,
     pub pointer: Pointer,
     pub captions: Captions,
+    pub keys: KeyLook,
     pub media: Vec<Media>,
     pub clips: Vec<Clip>,
     pub overlays: Vec<Overlay>,
@@ -818,6 +849,8 @@ impl Project {
             size: (m.width, m.height),
             camera: f("camera.mkv", m.camera.is_some()),
             mouse: f("mouse.txt", m.mouse),
+            keys: f("keys.txt", m.keys),
+            mic_dry: None,
             mic: f("mic.wav", m.mic),
             mic_clean: None,
             system: f("system.wav", m.system),
@@ -828,7 +861,7 @@ impl Project {
     /// Imports any video, picture or sound file. Sound is unpacked into `cache` once.
     pub fn import(&mut self, path: &Path, cache: &Path, progress: &mut dyn FnMut(f64) -> bool) -> Res<Id> {
         let i = media::probe(path)?;
-        let mut m = Media { id: 0, name: path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), duration: i.duration, still: i.is_still, video: None, size: (i.width, i.height), camera: None, mouse: None, mic: None, mic_clean: None, system: None, words: None };
+        let mut m = Media { id: 0, name: path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), duration: i.duration, still: i.is_still, video: None, size: (i.width, i.height), camera: None, mouse: None, keys: None, mic_dry: None, mic: None, mic_clean: None, system: None, words: None };
         if i.width > 0 {
             m.video = Some(path.to_path_buf());
         }
@@ -861,7 +894,7 @@ impl Project {
 
     fn paths(&mut self, mut f: impl FnMut(&mut PathBuf)) {
         for m in &mut self.media {
-            for p in [&mut m.video, &mut m.camera, &mut m.mouse, &mut m.mic, &mut m.mic_clean, &mut m.system].into_iter().flatten() {
+            for p in [&mut m.video, &mut m.camera, &mut m.mouse, &mut m.keys, &mut m.mic_dry, &mut m.mic, &mut m.mic_clean, &mut m.system].into_iter().flatten() {
                 f(p);
             }
         }
@@ -917,7 +950,7 @@ mod tests {
     use super::*;
     fn demo() -> Project {
         let mut p = Project::new("t");
-        p.media.push(Media { id: 1, name: "a".into(), duration: 10.0, still: false, video: Some("a.mkv".into()), size: (1920, 1080), mouse: None, camera: None, mic: None, mic_clean: None, system: None, words: None });
+        p.media.push(Media { id: 1, name: "a".into(), duration: 10.0, still: false, video: Some("a.mkv".into()), size: (1920, 1080), mouse: None, keys: None, mic_dry: None, camera: None, mic: None, mic_clean: None, system: None, words: None });
         p.next_id = 1;
         p.add_clip(1, 0);
         p

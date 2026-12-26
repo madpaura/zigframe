@@ -33,6 +33,8 @@ pub struct Settings {
     pub export_effort: u8,
     /// Zoom in on clicks as soon as a recording is finished.
     pub auto_zoom: bool,
+    /// Write down shortcuts while recording.
+    pub keys: bool,
     pub speech_lang: String,
     /// Write captions in English, whatever is spoken.
     pub speech_english: bool,
@@ -62,6 +64,7 @@ impl Default for Settings {
             export_level: 80,
             export_effort: 1,
             auto_zoom: false,
+            keys: false,
             speech_lang: "auto".into(),
             speech_english: false,
             speech_model: None,

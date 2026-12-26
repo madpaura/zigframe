@@ -102,6 +102,49 @@ fn pointer_reader(a: Area) -> PointerReader {
         Some(Pointer { x: (i.ptScreenPos.x - a.x) as f64 / a.w as f64, y: (i.ptScreenPos.y - a.y) as f64 / a.h as f64, shape, down })
     })
 }
+/// Which keys are held, by the names printed on them.
+pub fn keys() -> Option<crate::keys::KeyReader> {
+    use ::windows::Win32::UI::Input::KeyboardAndMouse::{MAPVK_VK_TO_CHAR, MapVirtualKeyW};
+    let name = |k: u32| -> Option<String> {
+        Some(match k {
+            0x30..=0x39 | 0x41..=0x5a => char::from(k as u8).to_string(),
+            0x60..=0x69 => (k - 0x60).to_string(),
+            0x70..=0x7b => format!("F{}", k - 0x6f),
+            0x20 => "Space".into(),
+            0x0d => "Enter".into(),
+            0x09 => "Tab".into(),
+            0x1b => "Esc".into(),
+            0x08 => "Backspace".into(),
+            0x2e => "Delete".into(),
+            0x24 => "Home".into(),
+            0x23 => "End".into(),
+            0x21 => "Page Up".into(),
+            0x22 => "Page Down".into(),
+            0x25 => "Left".into(),
+            0x26 => "Up".into(),
+            0x27 => "Right".into(),
+            0x28 => "Down".into(),
+            0x2d => "Insert".into(),
+            0x2c => "Print".into(),
+            0x5d => "Menu".into(),
+            0xba..=0xe2 => char::from_u32(unsafe { MapVirtualKeyW(k, MAPVK_VK_TO_CHAR) } & 0x7fff).filter(|c| !c.is_control())?.to_string(),
+            _ => return None,
+        })
+    };
+    let names: Vec<(i32, String)> = (8..0xe3).filter_map(|k| Some((k as i32, name(k)?))).collect();
+    Some(Box::new(move || {
+        let on = |k: i32| unsafe { GetAsyncKeyState(k) } < 0;
+        // The right Alt key types signs on many keyboards, and Windows reports it as Ctrl and Alt together.
+        let signs = on(0xa5);
+        Some(crate::keys::Held {
+            ctrl: on(0x11) && !signs,
+            alt: on(0x12) && !signs,
+            shift: on(0x10),
+            logo: on(0x5b) || on(0x5c),
+            keys: names.iter().filter(|k| on(k.0)).map(|k| k.1.clone()).collect(),
+        })
+    }))
+}
 impl Screen for Grab {
     fn pointer(&mut self) -> Option<PointerReader> {
         self.side.then(|| pointer_reader(self.area))

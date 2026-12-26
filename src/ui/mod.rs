@@ -3,6 +3,7 @@ mod edit_view;
 mod words_view;
 mod export_view;
 mod record_view;
+mod sound_view;
 mod theme;
 mod timeline;
 
@@ -75,6 +76,7 @@ enum Side {
     Project,
     Mouse,
     Words,
+    Sound,
 }
 /// An open project.
 struct Doc {
@@ -93,11 +95,12 @@ struct Doc {
     pauses: Option<edit_view::Pauses>,
     side: Side,
     words: words_view::Words,
+    voice: Option<sound_view::Voice>,
 }
 impl Doc {
     fn new(p: Project, file: PathBuf, ctx: &Context) -> Doc {
         let player = Player::new(Arc::new(p.clone()), ctx.clone());
-        Doc { committed: p.clone(), sent: p.clone(), file, undo: vec![], redo: vec![], quiet_since: Instant::now(), sel: Sel::None, player, tex: None, tl: Default::default(), drag: None, pauses: None, side: Side::Project, words: Default::default(), p }
+        Doc { committed: p.clone(), sent: p.clone(), file, undo: vec![], redo: vec![], quiet_since: Instant::now(), sel: Sel::None, player, tex: None, tl: Default::default(), drag: None, pauses: None, side: Side::Project, words: Default::default(), voice: None, p }
     }
     /// Imported sound and other working files of this project.
     fn cache(&self) -> PathBuf {
@@ -313,6 +316,7 @@ impl App {
             monitors: t.monitors.clone(),
             fps: self.set.fps,
             cursor: self.set.cursor,
+            keys: self.set.keys,
             codec: self.codec(),
             portal_token: self.set.portal_token.clone().filter(|_| self.set.remember_share),
         };
@@ -390,7 +394,7 @@ impl App {
         self.job("Discarding", move |_| {
             let dir = a.rec.dir.clone();
             let _ = a.rec.stop(a.mic.as_deref(), a.system.as_deref(), a.camera.as_deref(), None);
-            for f in ["screen.mkv", "camera.mkv", "mic.wav", "system.wav", "mouse.txt", "recording.json"] {
+            for f in ["screen.mkv", "camera.mkv", "mic.wav", "system.wav", "mouse.txt", "keys.txt", "recording.json"] {
                 let _ = std::fs::remove_file(dir.join(f));
             }
             let _ = std::fs::remove_dir(&dir);
@@ -433,12 +437,12 @@ impl App {
     fn clean_voice(&mut self, id: Id) {
         let Some(d) = &self.doc else { return };
         let (file, Some(m)) = (d.file.clone(), d.p.media(id)) else { return };
-        let Some(mic) = m.mic.clone().filter(|_| m.mic_clean.is_none()) else { return };
+        let Some(mic) = m.mic.clone().filter(|_| m.mic_clean.is_none()) else { return self.dry_voice() };
         self.job("Removing background noise", move |_| {
             if wave::get(&mic).is_some_and(|w| w.peaks().iter().all(|&p| p < 3)) {
                 return Err("Your microphone recorded only silence. Check that it is not muted before the next take.".into());
             }
-            let out = mic.with_file_name("mic.clean.wav");
+            let out = if mic.file_name().is_some_and(|n| n == "mic.wav") { mic.with_file_name("mic.clean.wav") } else { mic.with_extension("clean.wav") };
             wave::denoise(&mic, &out)?;
             Ok(Box::new(move |app: &mut App| {
                 if let Some(d) = app.doc.as_mut().filter(|d| d.file == file) {
@@ -449,6 +453,7 @@ impl App {
                     });
                     let _ = d.p.save(&d.file);
                 }
+                app.dry_voice();
             }))
         });
     }
@@ -648,6 +653,7 @@ impl App {
             self.set.save();
             self.saved = self.set.clone();
         }
+        self.voice_tick();
         self.sync_doc();
     }
     fn cancel_countdown(&mut self) {

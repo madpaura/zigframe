@@ -182,6 +182,9 @@ impl App {
             ui.checkbox(&mut self.set.auto_zoom, "Zoom in on clicks").on_hover_text("Adds zooms that follow the mouse. You can change or remove them in the editor.");
         }
         if !self.found.targets.system_picker {
+            ui.checkbox(&mut self.set.keys, "Show the shortcuts I press").on_hover_text("Ctrl+C, F5, Enter and the like appear in the video. What you type is never written down.");
+        }
+        if !self.found.targets.system_picker {
             ui.checkbox(&mut self.set.countdown, "3 second countdown");
         }
         let gpu = self.gpu.lock().unwrap().as_ref().map(|v| v.first().map(|c| c.label));

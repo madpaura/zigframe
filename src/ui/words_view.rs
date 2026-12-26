@@ -31,6 +31,13 @@ impl App {
                 }
             }
         }
+        for o in &d.p.overlays {
+            if let Kind::Audio { media, .. } = o.kind {
+                if let Some(f) = d.p.media(media).filter(|m| m.mic.is_some() && !todo.iter().any(|t| t.0 == m.id)).and_then(|m| m.mic_clean.as_ref().or(m.mic.as_ref())) {
+                    todo.push((media, f.clone()));
+                }
+            }
+        }
         if todo.is_empty() {
             return self.fail("There is no sound to listen to");
         }

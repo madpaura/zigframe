@@ -69,6 +69,39 @@ impl Stretch {
     }
 }
 
+/// A gentle filter for one band, in stereo.
+#[derive(Clone, Copy, Default)]
+struct Band {
+    c: [f32; 5],
+    s: [[f32; 2]; 2],
+}
+impl Band {
+    /// `kind` 0 lifts everything below `f`, 1 a hill around it, 2 everything above.
+    fn new(kind: usize, f: f64, db: f32, old: &Band) -> Band {
+        let a = 10f64.powf(db as f64 / 40.0);
+        let w = std::f64::consts::TAU * f / R;
+        let (sn, cs) = w.sin_cos();
+        let (al, q) = (sn / 2.0 * 2f64.sqrt(), 0.8);
+        let r = 2.0 * a.sqrt() * al;
+        let (b, d) = match kind {
+            0 => ([a * ((a + 1.0) - (a - 1.0) * cs + r), 2.0 * a * ((a - 1.0) - (a + 1.0) * cs), a * ((a + 1.0) - (a - 1.0) * cs - r)], [(a + 1.0) + (a - 1.0) * cs + r, -2.0 * ((a - 1.0) + (a + 1.0) * cs), (a + 1.0) + (a - 1.0) * cs - r]),
+            1 => {
+                let al = sn / (2.0 * q);
+                ([1.0 + al * a, -2.0 * cs, 1.0 - al * a], [1.0 + al / a, -2.0 * cs, 1.0 - al / a])
+            }
+            _ => ([a * ((a + 1.0) + (a - 1.0) * cs + r), -2.0 * a * ((a - 1.0) + (a + 1.0) * cs), a * ((a + 1.0) + (a - 1.0) * cs - r)], [(a + 1.0) - (a - 1.0) * cs + r, 2.0 * ((a - 1.0) - (a + 1.0) * cs), (a + 1.0) - (a - 1.0) * cs - r]),
+        };
+        Band { c: [b[0] / d[0], b[1] / d[0], b[2] / d[0], d[1] / d[0], d[2] / d[0]].map(|v| v as f32), s: old.s }
+    }
+    fn run(&mut self, x: f32, ch: usize) -> f32 {
+        let (c, s) = (&self.c, &mut self.s[ch]);
+        let y = c[0] * x + s[0];
+        s[0] = c[1] * x - c[3] * y + s[1];
+        s[1] = c[2] * x - c[4] * y;
+        y
+    }
+}
+
 pub struct Mixer {
     stretch: HashMap<(Id, bool), (u64, Stretch)>,
     duck: f32,
@@ -76,16 +109,33 @@ pub struct Mixer {
     /// Extra gain for the whole mix.
     pub gain: f32,
     limit: f32,
+    bands: [Band; 3],
+    /// How loud the voice has been just now.
+    loud: f32,
 }
 impl Mixer {
     pub fn new() -> Self {
-        Mixer { stretch: HashMap::new(), duck: 1.0, next: i64::MIN, gain: 1.0, limit: 1.0 }
+        Mixer { stretch: HashMap::new(), duck: 1.0, next: i64::MIN, gain: 1.0, limit: 1.0, bands: Default::default(), loud: 0.0 }
     }
     fn mic<'a>(p: &Project, m: &'a Media) -> Option<&'a std::path::PathBuf> {
+        if let Some(f) = m.mic_dry.as_ref().filter(|_| p.mix.echo) {
+            return Some(f);
+        }
         if p.mix.denoise { m.mic_clean.as_ref().or(m.mic.as_ref()) } else { m.mic.as_ref() }
     }
     /// Someone is talking around timeline time t.
     fn speech(p: &Project, t: f64) -> bool {
+        // A voice recorded in the editor.
+        for o in p.overlays.iter().filter(|o| t >= o.start && t < o.end()) {
+            if let Kind::Audio { media, src_in, .. } = o.kind {
+                if let Some(pk) = p.media(media).filter(|m| m.mic.is_some()).and_then(|m| Self::mic(p, m)).and_then(|f| wave::get(f)).as_ref().and_then(|w| w.peaks_ready()) {
+                    let at = ((src_in + t - o.start) * PPS as f64) as usize;
+                    if pk[at.saturating_sub(5).min(pk.len())..(at + 25).min(pk.len())].iter().any(|&v| v > 55) {
+                        return true;
+                    }
+                }
+            }
+        }
         let Some((i, s)) = p.clip_at(t) else { return false };
         let c = &p.clips[i];
         if c.muted || t >= s + c.len() {
@@ -107,12 +157,13 @@ impl Mixer {
         let seq = self.next == at;
         self.next = at + n;
 
+        let mut voice = vec![0f32; out.len()];
         let count = p.clips.len();
         let mut s = 0.0;
         for (ci, c) in p.clips.iter().enumerate() {
             let (a, b) = (s, s + c.len());
             s = b;
-            if b <= t0 || a >= t1 || c.muted || c.frozen() {
+            if b <= t0 || a >= t1 || c.frozen() {
                 continue;
             }
             let Some(m) = p.media(c.media) else { continue };
@@ -125,13 +176,13 @@ impl Mixer {
             let soft_in = ci == 0 || !joins(&p.clips[ci - 1], c);
             let soft_out = ci + 1 == count || !joins(c, &p.clips[ci + 1]);
             let base = (c.src_in * R).round() as i64;
-            let mut buf = vec![0f32; (x1 - x0) as usize * 2];
-            for (is_mic, file, g) in [(true, Self::mic(p, m), p.mix.mic), (false, m.system.as_ref(), p.mix.system)] {
+            for (is_mic, file, g) in if c.muted { vec![] } else { vec![(true, Self::mic(p, m), p.mix.mic), (false, m.system.as_ref(), p.mix.system)] } {
                 let Some(w) = file.and_then(|f| wave::get(f)) else { continue };
                 let g = g * c.volume;
                 if g <= 0.0 {
                     continue;
                 }
+                let mut buf = vec![0f32; (x1 - x0) as usize * 2];
                 if (c.speed - 1.0).abs() < 1e-6 && c.ramp == 0.0 {
                     let o = base + x0 - fa;
                     for (i, d) in buf.chunks_exact_mut(2).enumerate() {
@@ -147,22 +198,39 @@ impl Mixer {
                     }
                     e.1.fill(x0 - fa, &|t| c.gone(t), &w, base, g, &mut buf);
                 }
+                // An imported video without a microphone track has the voice in its own sound.
+                let to = if is_mic || m.mic.is_none() { &mut voice[..] } else { &mut *out };
+                // Fades, and a 4 ms ramp at real cuts so they never click.
+                let (fin, fout) = (if soft_in { c.fade_in.max(0.004) } else { c.fade_in }, if soft_out { c.fade_out.max(0.004) } else { c.fade_out });
+                let off = (x0 - at) as usize * 2;
+                for (i, d) in buf.chunks_exact(2).enumerate() {
+                    let x = x0 + i as i64;
+                    let mut g = 1.0f64;
+                    if fin > 0.0 {
+                        g = g.min((x - fa) as f64 / R / fin);
+                    }
+                    if fout > 0.0 {
+                        g = g.min((fb - x) as f64 / R / fout);
+                    }
+                    let g = g.clamp(0.0, 1.0) as f32;
+                    to[off + i * 2] += d[0] * g;
+                    to[off + i * 2 + 1] += d[1] * g;
+                }
             }
-            // Fades, and a 4 ms ramp at real cuts so they never click.
-            let (fin, fout) = (if soft_in { c.fade_in.max(0.004) } else { c.fade_in }, if soft_out { c.fade_out.max(0.004) } else { c.fade_out });
-            let off = (x0 - at) as usize * 2;
-            for (i, d) in buf.chunks_exact(2).enumerate() {
-                let x = x0 + i as i64;
-                let mut g = 1.0f64;
-                if fin > 0.0 {
-                    g = g.min((x - fa) as f64 / R / fin);
+            // The click of the mouse button.
+            if let Some(track) = m.mouse.as_ref().filter(|_| p.pointer.sound > 0.0).and_then(|f| crate::mouse::get(f)) {
+                let snd = crate::sounds::click();
+                let long = snd.len() as i64;
+                let (from, to) = (c.src(t0 - a - 0.1), c.src(t1 - a));
+                let first = track.clicks.partition_point(|k| k.0 < from.max(c.src_in));
+                for k in track.clicks[first..].iter().take_while(|k| k.0 < to.min(c.src_out)) {
+                    let at0 = ((a + c.when(k.0)) * R) as i64;
+                    for x in at0.max(at)..(at0 + long).min(at + n) {
+                        let v = snd[(x - at0) as usize] * p.pointer.sound * 0.5;
+                        out[(x - at) as usize * 2] += v;
+                        out[(x - at) as usize * 2 + 1] += v;
+                    }
                 }
-                if fout > 0.0 {
-                    g = g.min((fb - x) as f64 / R / fout);
-                }
-                let g = g.clamp(0.0, 1.0) as f32;
-                out[off + i * 2] += d[0] * g;
-                out[off + i * 2 + 1] += d[1] * g;
             }
         }
 
@@ -179,9 +247,11 @@ impl Mixer {
             if last <= t0 || o.start >= t1 {
                 continue;
             }
-            let Some(w) = p.media(*media).and_then(|m| m.system.as_ref()).and_then(|f| wave::get(f)) else { continue };
+            let Some(m) = p.media(*media) else { continue };
+            let Some(w) = Self::mic(p, m).or(m.system.as_ref()).and_then(|f| wave::get(f)) else { continue };
+            let to = if m.mic.is_some() { &mut voice[..] } else { &mut *out };
             let src = (src_in * R) as i64 - (o.start * R).round() as i64;
-            for (i, d) in out.chunks_exact_mut(2).enumerate() {
+            for (i, d) in to.chunks_exact_mut(2).enumerate() {
                 let x = at + i as i64;
                 let t = x as f64 / R;
                 if t < o.start || t >= last {
@@ -194,7 +264,38 @@ impl Mixer {
                 d[1] += v[1] * volume * f * k;
             }
         }
+        self.polish(p, &mut voice, seq);
+        out.iter_mut().zip(&voice).for_each(|(o, v)| *o += v);
         self.master(out, seq);
+    }
+
+    /// Equaliser and level control for the voice.
+    fn polish(&mut self, p: &Project, v: &mut [f32], seq: bool) {
+        if !seq {
+            (self.bands, self.loud) = (Default::default(), 0.0);
+        }
+        for (i, (&db, f)) in p.mix.eq.iter().zip([160.0, 2800.0, 7500.0]).enumerate() {
+            if db.abs() > 0.05 {
+                let mut b = Band::new(i, f, db, &self.bands[i]);
+                v.iter_mut().enumerate().for_each(|(n, x)| *x = b.run(*x, n % 2));
+                self.bands[i] = b;
+            }
+        }
+        let k = p.mix.level;
+        if k > 0.0 {
+            // Above -30 dB everything moves closer together, then the whole voice comes up again.
+            let (floor, ratio) = (0.0316f32, 1.0 - 1.0 / (1.0 + 3.0 * k));
+            let up = (0.25f32 / floor).powf(ratio);
+            let (fast, slow) = (1.0 - (-1.0 / (0.004 * R as f32)).exp(), 1.0 - (-1.0 / (0.18 * R as f32)).exp());
+            for d in v.chunks_exact_mut(2) {
+                let x = d[0].abs().max(d[1].abs());
+                self.loud += (x - self.loud) * if x > self.loud { fast } else { slow };
+                // Quiet noise between words stays quiet.
+                let g = if self.loud > floor { (floor / self.loud).powf(ratio) * up } else { 1.0 + (up - 1.0) * (self.loud / floor).powi(2) };
+                d[0] *= g;
+                d[1] *= g;
+            }
+        }
     }
 
     /// Master gain and a peak limiter working in 2 ms steps.
@@ -242,5 +343,31 @@ pub fn warm(p: &Project) {
     let used: Vec<Arc<Wave>> = p.media.iter().filter_map(|m| Mixer::mic(p, m).or(m.system.as_ref())).filter_map(|f| wave::get(f)).collect();
     for w in used {
         w.peaks();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn equaliser_bands() {
+        // Loudness of a tone after each band is lifted by 6 dB.
+        let tone = |kind: usize, f: f64, hz: f64| {
+            let mut b = Band::new(kind, f, 6.0, &Band::default());
+            let (mut e, mut e0) = (0f64, 0f64);
+            for i in 0..48000 {
+                let x = (std::f64::consts::TAU * hz * i as f64 / R).sin();
+                let y = b.run(x as f32, 0) as f64;
+                if i > 24000 {
+                    e += y * y;
+                    e0 += x * x;
+                }
+            }
+            10.0 * (e / e0).log10()
+        };
+        for (kind, f, inside, outside) in [(0, 160.0, 30.0, 4000.0), (1, 2800.0, 2800.0, 100.0), (2, 7500.0, 18000.0, 300.0)] {
+            let (a, b) = (tone(kind, f, inside), tone(kind, f, outside));
+            assert!((a - 6.0).abs() < 0.4 && b.abs() < 0.3, "band {kind}: {a} inside, {b} outside");
+        }
     }
 }
