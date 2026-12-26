@@ -105,7 +105,9 @@ the export, and its video encoder is used when that passes its own test. If ther
 processor is faster, the processor does the work, and it takes over if the card fails later. The result is the same
 either way.
 
-The state is shown on the Record page, where you can also switch it off. `zipreel devices` prints it, `export --cpu` does
+At the start of an export both sides draw some frames in turn, and the faster one does the rest.
+
+Intel and AMD cards on Linux need a video driver to encode: `sudo apt install va-driver-all`. The state is shown in *Settings*, where you can also switch it off. `zipreel devices` prints it, `export --cpu` does
 one export without the card, and the environment variable `ZIPREEL_GPU=off` keeps Zipreel away from it. Vulkan is used on Linux, Vulkan or
 Direct3D 12 on Windows. Finding a speaker's outline, for removing what is behind you, always runs on the processor.
 

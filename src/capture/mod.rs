@@ -110,6 +110,14 @@ pub trait Screen: Send {
     }
     /// Blocks for at most ~1/fps. Returns false when nothing changed.
     fn next(&mut self, f: &mut dyn FnMut(Shot)) -> Res<bool>;
+    /// When the last picture was taken, if that is known.
+    fn taken(&self) -> Option<std::time::Instant> {
+        None
+    }
+    /// Pictures that could not be taken in time so far.
+    fn missed(&self) -> u64 {
+        0
+    }
 }
 
 /// Keeps a steady capture rhythm without drifting.

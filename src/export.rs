@@ -52,10 +52,64 @@ pub fn mp4(p: &Path) -> PathBuf {
 }
 #[derive(Default)]
 pub struct Progress {
+    /// Milliseconds a frame with the graphics card and with the processor, when both were tried.
+    pub tried: std::sync::Mutex<Option<(f64, f64)>>,
     pub done: AtomicU64,
     pub total: AtomicU64,
     pub cancel: AtomicBool,
 }
+
+/// Lets the graphics card and the processor take turns at the start of an export and keeps the faster one.
+/// Only the whole job tells: a small card shares its power and memory with a processor that is busy encoding.
+struct Race {
+    /// How long the card and the processor took so far, and for how many frames.
+    took: [(f64, u32); 2],
+    /// The processor won.
+    processor: bool,
+    over: bool,
+}
+impl Race {
+    /// Frames before it starts: the encoder fills its own queue first.
+    const WARM: u64 = 40;
+    const LEG: u64 = 24;
+    /// The first frames of a leg still carry work of the one before it.
+    const SETTLE: u64 = 8;
+    /// Card, processor, processor, card: whatever changes along the way touches both.
+    const TURNS: [usize; 4] = [0, 1, 1, 0];
+    const FRAMES: u64 = Self::WARM + Self::LEG * 4;
+    fn new(run: bool) -> Self {
+        Race { took: [(0.0, 0); 2], processor: false, over: !run }
+    }
+    /// Called before each frame with the time the last one took. True when the processor should draw this one.
+    fn next(&mut self, n: u64, last: f64) -> bool {
+        if self.over || n < Self::WARM {
+            return self.processor;
+        }
+        let (leg, step) = ((n - Self::WARM) / Self::LEG, (n - Self::WARM) % Self::LEG);
+        let before = if step == 0 { leg.checked_sub(1) } else { Some(leg) };
+        if let Some(l) = before.filter(|_| step == 0 || step > Self::SETTLE) {
+            let t = &mut self.took[Self::TURNS[l as usize]];
+            *t = (t.0 + last, t.1 + 1);
+        }
+        if step == 0 && leg >= 2 {
+            let (card, cpu) = self.each();
+            // Half way through, only a clear result ends it.
+            if leg == 4 || card > cpu * 1.5 || cpu > card * 1.5 {
+                // When both are equally fast the card leaves the processor free for other programs.
+                (self.over, self.processor) = (true, card > cpu * 1.03);
+                return self.processor;
+            }
+        }
+        Self::TURNS[leg as usize] == 1
+    }
+    /// Seconds a frame: card, processor.
+    fn each(&self) -> (f64, f64) {
+        let [a, b] = self.took.map(|t| t.0 / t.1.max(1) as f64);
+        (a, b)
+    }
+}
+/// The last result, for videos too short to try both.
+static SLOW_CARD: AtomicBool = AtomicBool::new(false);
 
 pub fn run(p: &Project, s: &Settings, prog: &Arc<Progress>) -> Res<f64> {
     let (_, len) = s.span(p);
@@ -152,6 +206,10 @@ fn encode(p: &Project, s: &Settings, prog: &Arc<Progress>, total: u64, part: &Pa
         });
         sc.spawn(move || {
             let mut r = Renderer::new(true);
+            let card = crate::gpu::get().is_some();
+            let mut race = Race::new(card && total >= Race::FRAMES * 3 / 2);
+            race.processor = card && race.over && SLOW_CARD.load(Relaxed);
+            let (mut clock, racing) = (Instant::now(), !race.over);
             // A graphics card works on some frames while the next ones are being prepared.
             let mut wait = std::collections::VecDeque::new();
             let at = |n: u64| from + n as f64 / s.fps as f64;
@@ -160,6 +218,14 @@ fn encode(p: &Project, s: &Settings, prog: &Arc<Progress>, total: u64, part: &Pa
                     break;
                 }
                 if n < total {
+                    let was = race.over;
+                    r.choose(race.next(n, clock.elapsed().as_secs_f64()));
+                    clock = Instant::now();
+                    if racing && race.over && !was {
+                        SLOW_CARD.store(race.processor, Relaxed);
+                        let (a, b) = race.each();
+                        *prog.tried.lock().unwrap() = Some((a * 1000.0, b * 1000.0));
+                    }
                     wait.push_back((n, r.start(p, at(n), w, h)));
                 }
                 if n >= AHEAD {
@@ -198,4 +264,34 @@ pub fn still(p: &Project, t: f64, size: (usize, usize), path: &Path) -> Res<()> 
     let f = Renderer::new(true).frame(p, t, size.0, size.1);
     let rgb: Vec<u8> = f.to_rgba().chunks_exact(4).flat_map(|c| [c[0], c[1], c[2]]).collect();
     image::save_buffer(path, &rgb, f.w as u32, f.h as u32, image::ColorType::Rgb8).map_err(|e| format!("cannot save the picture: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Runs a race in which a frame takes this long on the card and on the processor. Returns the winner and the frames it took.
+    fn race(card: f64, cpu: f64) -> (bool, u64) {
+        let mut r = Race::new(true);
+        let mut last = 0.0;
+        for n in 0..1000 {
+            let p = r.next(n, last);
+            if r.over {
+                return (p, n);
+            }
+            last = if p { cpu } else { card };
+        }
+        panic!("never ends");
+    }
+    #[test]
+    fn the_faster_side_draws() {
+        assert_eq!(race(0.03, 0.02).0, true);
+        assert_eq!(race(0.02, 0.03).0, false);
+        assert_eq!(race(0.02, 0.02).0, false);
+        // Close calls take the whole race, clear ones half of it.
+        assert_eq!(race(0.022, 0.02), (true, Race::FRAMES));
+        assert!(race(0.05, 0.02).1 < Race::FRAMES);
+        let mut none = Race::new(false);
+        assert!((0..500).all(|n| !none.next(n, 0.1)));
+    }
 }

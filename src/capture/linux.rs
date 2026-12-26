@@ -1,4 +1,5 @@
 use super::{Area, Cursor, Monitor, Pacer, Pointer, PointerReader, Res, Screen, Shape, Shot, Targets, Window};
+use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::os::fd::{AsRawFd, IntoRawFd, OwnedFd};
 use x11rb::connection::Connection;
@@ -79,19 +80,22 @@ pub fn bar_hidden() -> bool {
     yes
 }
 
+/// The last picture, the one being converted, the next one, and the one being taken.
+const SEGS: usize = 4;
+#[derive(Clone, Copy)]
 struct Seg {
     id: shm::Seg,
     ptr: *mut u8,
     len: usize,
 }
+/// Takes the pictures, in a thread of its own, so that the next one is on its way while the last one is converted.
 struct X11 {
     c: RustConnection,
     root: u32,
     a: Area,
     cursor: bool,
-    seg: [Seg; 2],
+    seg: [Seg; SEGS],
     cur: usize,
-    first: bool,
     pacer: Pacer,
     /// The wallpaper, when the desktop says where it is.
     wall: Atom,
@@ -132,10 +136,10 @@ fn x11_open(want: Area, fps: u32, cursor: Cursor) -> Result<X11, Box<dyn std::er
             Ok(Seg { id, ptr: ptr as *mut u8, len })
         }
     };
-    let seg = [mk()?, mk()?];
+    let seg = [mk()?, mk()?, mk()?, mk()?];
     let wall = c.intern_atom(false, b"_XROOTPMAP_ID")?.reply()?.atom;
     let clean = bar_hidden() && c.composite_query_version(0, 4)?.reply().is_ok();
-    Ok(X11 { c, root, a, cursor, seg, cur: 0, first: true, pacer: Pacer::new(fps), wall, clean })
+    Ok(X11 { c, root, a, cursor, seg, cur: 0, pacer: Pacer::new(fps), wall, clean })
 }
 impl X11 {
     /// Puts back what our bar covers: the wallpaper and every other window there, from the lowest up.
@@ -335,13 +339,12 @@ fn classify(name: &str, w: usize, h: usize, xhot: usize, argb: &[u32]) -> Shape 
         Shape::Arrow
     }
 }
-impl Screen for X11 {
-    fn pointer(&mut self) -> Option<PointerReader> {
-        x11_pointer(self.a).ok()
-    }
-    fn next(&mut self, f: &mut dyn FnMut(Shot)) -> Res<bool> {
+impl X11 {
+    fn grab(&mut self, into: usize) -> Res<std::time::Instant> {
+        self.cur = into;
         self.pacer.wait();
-        let (a, id) = (self.a, self.seg[self.cur].id);
+        let (a, id) = (self.a, self.seg[into].id);
+        let at = std::time::Instant::now();
         self.c
             .shm_get_image(self.root, a.x as i16, a.y as i16, a.w as u16, a.h as u16, !0, ImageFormat::Z_PIXMAP.into(), id, 0)
             .map_err(|e| e.to_string())?
@@ -353,15 +356,86 @@ impl Screen for X11 {
         if self.cursor {
             self.draw_cursor();
         }
-        let s = |i: usize| unsafe { std::slice::from_raw_parts(self.seg[i].ptr, self.seg[i].len) };
-        let (now, before) = (s(self.cur), s(1 - self.cur));
-        if !self.first && now == before {
+        Ok(at)
+    }
+}
+
+/// The side that hands the pictures on.
+struct Grabs {
+    a: Area,
+    seg: [Seg; SEGS],
+    full: Option<Receiver<Res<(usize, std::time::Instant)>>>,
+    free: Option<Sender<usize>>,
+    /// The last picture that was different, to compare with.
+    last: Option<usize>,
+    taken: Option<std::time::Instant>,
+    step: f64,
+    missed: u64,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+// The memory belongs to the thread, which lives longer than this side reads from it.
+unsafe impl Send for Grabs {}
+impl Grabs {
+    fn new(mut x: X11, fps: u32) -> Self {
+        let (a, seg) = (x.a, x.seg);
+        let (free, empty) = std::sync::mpsc::channel();
+        let (tx, full) = std::sync::mpsc::sync_channel(1);
+        for i in 0..SEGS {
+            let _ = free.send(i);
+        }
+        let thread = std::thread::spawn(move || {
+            while let Ok(i) = empty.recv() {
+                let r = x.grab(i).map(|at| (i, at));
+                let end = r.is_err();
+                if tx.send(r).is_err() || end {
+                    break;
+                }
+            }
+        });
+        Grabs { a, seg, full: Some(full), free: Some(free), last: None, taken: None, step: 1.0 / fps as f64, missed: 0, thread: Some(thread) }
+    }
+    fn give_back(&self, i: usize) {
+        if let Some(f) = &self.free {
+            let _ = f.send(i);
+        }
+    }
+}
+impl Screen for Grabs {
+    fn pointer(&mut self) -> Option<PointerReader> {
+        x11_pointer(self.a).ok()
+    }
+    fn next(&mut self, f: &mut dyn FnMut(Shot)) -> Res<bool> {
+        let gone = || "the screen cannot be read any more".to_string();
+        let (i, at) = self.full.as_ref().ok_or_else(gone)?.recv().map_err(|_| gone())??;
+        if let Some(t) = self.taken.replace(at) {
+            self.missed += ((at - t).as_secs_f64() / self.step).round().max(1.0) as u64 - 1;
+        }
+        // Only the segments that this side holds are read, and the thread does not write to those.
+        let s = |i: usize| unsafe { std::slice::from_raw_parts(self.seg[i].ptr as *const u8, self.seg[i].len) };
+        let now = s(i);
+        if self.last.is_some_and(|l| s(l) == now) {
+            self.give_back(i);
             return Ok(false);
         }
-        self.first = false;
-        f(Shot { w: a.w as usize, h: a.h as usize, data: now, stride: a.w as usize * 4, rgb: false });
-        self.cur = 1 - self.cur;
+        f(Shot { w: self.a.w as usize, h: self.a.h as usize, data: now, stride: self.a.w as usize * 4, rgb: false });
+        if let Some(l) = self.last.replace(i) {
+            self.give_back(l);
+        }
         Ok(true)
+    }
+    fn taken(&self) -> Option<std::time::Instant> {
+        self.taken
+    }
+    fn missed(&self) -> u64 {
+        self.missed
+    }
+}
+impl Drop for Grabs {
+    fn drop(&mut self) {
+        (self.full, self.free) = (None, None);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
     }
 }
 impl Drop for X11 {
@@ -497,7 +571,7 @@ pub fn open(area: Area, _monitors: &[Monitor], fps: u32, cursor: Cursor, token: 
     if is_wayland() {
         return Ok(Box::new(portal_open(fps, cursor, token, save)?));
     }
-    x11_open(area, fps, cursor).map(|x| Box::new(x) as Box<dyn Screen>).map_err(|e| e.to_string())
+    x11_open(area, fps, cursor).map(|x| Box::new(Grabs::new(x, fps)) as Box<dyn Screen>).map_err(|e| e.to_string())
 }
 
 pub fn cameras() -> Vec<(String, String)> {

@@ -28,7 +28,7 @@ Architecture: amd64
 Maintainer: Zipreel <https://github.com/madpaura/zipreel>
 Installed-Size: $(du -sk "$D/usr" | cut -f1)
 Depends: libc6 (>= 2.35), libgcc-s1
-Recommends: libegl1, libgl1, libx11-6
+Recommends: libegl1, libgl1, libx11-6, libva2, libva-drm2, va-driver-all
 Section: video
 Priority: optional
 Homepage: https://github.com/madpaura/zipreel

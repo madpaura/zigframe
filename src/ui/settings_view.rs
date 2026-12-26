@@ -132,5 +132,9 @@ impl App {
             Some(false) => "Encoding: processor",
             None => "Encoding: testing…",
         });
+        if cfg!(target_os = "linux") && encoder == Some(false) {
+            note(ui, "Intel and AMD cards need a video driver to encode. On Ubuntu and Debian it is the package va-driver-all.");
+        }
+        note(ui, "An export tries the card and the processor at the start and goes on with the faster one.");
     }
 }

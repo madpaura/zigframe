@@ -226,8 +226,13 @@ fn export(args: &[String]) -> media::Res<()> {
     if !has(args, "--cpu") {
         crate::card::start();
     }
-    let t = export::run(&p, &s, &Default::default())?;
-    println!("{:.1} s of video in {t:.1} s ({:.1}x) with {}, effects on {}", s.span(&p).1, s.span(&p).1 / t, s.codec.label, crate::gpu::get().map_or("the processor".into(), |g| g.name.clone()));
+    let prog = std::sync::Arc::<export::Progress>::default();
+    let t = export::run(&p, &s, &prog)?;
+    let tried = *prog.tried.lock().unwrap();
+    println!("{:.1} s of video in {t:.1} s ({:.1}x) with {}, effects on {}", s.span(&p).1, s.span(&p).1 / t, s.codec.label, crate::gpu::get().filter(|_| tried.is_none_or(|(a, b)| a <= b * 1.03)).map_or("the processor".into(), |g| g.name.clone()));
+    if let Some((a, b)) = tried {
+        println!("tried both at the start: graphics card {a:.1} ms a frame, processor {b:.1} ms a frame");
+    }
     Ok(())
 }
 

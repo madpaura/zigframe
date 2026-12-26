@@ -461,6 +461,7 @@ impl Recording {
         let screen = std::thread::spawn(move || {
             let mut last = first;
             let (mut last_sent, mut was_paused) = (0.0f64, false);
+            let mut missed0 = src.missed();
             let r = loop {
                 if stop2.load(Relaxed) {
                     break Ok(());
@@ -488,7 +489,12 @@ impl Recording {
                     Ok(g) => g,
                     Err(e) => break Err(e),
                 };
-                let now = clock2.now();
+                // The picture is as old as the time since it was taken.
+                let age = src.taken().filter(|_| got).map_or(0.0, |t| t.elapsed().as_secs_f64());
+                let now = (clock2.now() - age).max(last_sent + 0.001);
+                let missed = src.missed();
+                stats2.dropped.fetch_add(missed - missed0, Relaxed);
+                missed0 = missed;
                 if got {
                     stats2.captured.fetch_add(1, Relaxed);
                     stats2.busy_us.fetch_add(dt.as_micros() as u64, Relaxed);

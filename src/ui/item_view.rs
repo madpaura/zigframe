@@ -517,21 +517,23 @@ pub(super) fn text_look(ui: &mut Ui, l: &mut TextLook, backing: &mut bool, fonts
         font_box(ui, "font", &mut l.font, fonts);
     });
     ui.horizontal(|ui| {
-        side_label(ui, "");
+        side_label(ui, "Style");
         for (v, i, tip) in [(&mut l.bold, icons::BOLD, "Bold"), (&mut l.italic, icons::ITALIC, "Italic"), (&mut l.upper, icons::CASE_UPPER, "Capitals")] {
             if icon_toggle(ui, i, tip, *v).clicked() {
                 *v = !*v;
             }
         }
-        if title {
-            ui.add_space(6.0);
+    });
+    if title {
+        ui.horizontal(|ui| {
+            side_label(ui, "Align");
             for (a, i, tip) in [(Align::Left, icons::ALIGN_LEFT, "Left"), (Align::Middle, icons::ALIGN_CENTER, "Middle"), (Align::Right, icons::ALIGN_RIGHT, "Right")] {
                 if icon_toggle(ui, i, tip, l.align == a).clicked() {
                     l.align = a;
                 }
             }
-        }
-    });
+        });
+    }
     slide(ui, "Outline", &mut l.outline, 0.0..=0.2, Unit::Percent);
     if l.outline > 0.0 {
         swatches(ui, "", &mut l.outline_color, &[[0; 3], brand.accent]);

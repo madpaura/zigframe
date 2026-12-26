@@ -214,6 +214,10 @@ impl Renderer {
     pub fn on(gpu: Option<Arc<Gpu>>) -> Self {
         Renderer { only: Some(gpu), ..Self::new(true) }
     }
+    /// Which side draws from here on: the processor, or whatever the settings say.
+    pub fn choose(&mut self, processor: bool) {
+        self.only = processor.then_some(None);
+    }
 
     fn open<'a>(key: Key, path: &PathBuf, slots: &'a mut HashMap<Key, Slot>, warm: &mut Vec<Warm>, tick: u64) -> Option<&'a mut Decoder> {
         if slots.get(&key).is_some_and(|s| s.path == *path) {
