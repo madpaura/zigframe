@@ -4,6 +4,15 @@ use crate::media::{Res, Yuv};
 use egui::{Color32, Key, Modifiers, Pos2, Rect, Stroke, pos2, vec2};
 use std::path::PathBuf;
 use std::process::{Child, Command};
+use std::time::{Duration, Instant};
+
+/// On a Mac the pens sit in a window of their own, which the recording leaves out (capture/mac.rs).
+const APART: bool = cfg!(target_os = "macos");
+/// From the lower edge of the picture. A Mac's Dock lies above every window there.
+const GAP: f32 = if APART { 96.0 } else { 20.0 };
+/// So long the recording may take to find a new window of ours.
+const SORTED: Duration = Duration::from_millis(1000);
+const BACK: Color32 = Color32::from_rgb(25, 27, 33);
 
 /// Shows `f` over `area` of the desktop, or on the whole screen.
 pub fn open(f: &Yuv, area: Area, whole: bool) -> Res<Child> {
@@ -38,6 +47,11 @@ struct Board {
     tool: Tool,
     color: usize,
     drawing: bool,
+    /// The pointer was last seen near the tools.
+    near: bool,
+    opened: Instant,
+    /// Of the tools.
+    size: egui::Vec2,
 }
 
 pub fn run(args: &[String]) -> Res<()> {
@@ -59,7 +73,7 @@ pub fn run(args: &[String]) -> Res<()> {
         vp = vp.with_inner_size([aw as f32, ah as f32]);
     }
     let vp = vp.with_fullscreen(whole != 0 && aw <= 0);
-    let board = || Board { area: Area { x, y, w: aw, h: ah }, placed: aw <= 0, whole: whole != 0, raw: Some(img.clone()), tex: None, lines: vec![], tool: Tool::Pen, color: 0, drawing: false };
+    let board = || Board { area: Area { x, y, w: aw, h: ah }, placed: aw <= 0, whole: whole != 0, raw: Some(img.clone()), tex: None, lines: vec![], tool: Tool::Pen, color: 0, drawing: false, near: false, opened: Instant::now(), size: vec2(480.0, 44.0) };
     crate::window::open("Zigframe drawing", vp, || {
         let b = board();
         Box::new(move |cc| {
@@ -88,25 +102,8 @@ impl eframe::App for Board {
         if let Some(i) = self.raw.take() {
             self.tex = Some(ctx.load_texture("board", i, egui::TextureOptions::LINEAR));
         }
-        let hit = |m, k| ctx.input_mut(|i| i.consume_key(m, k));
-        if hit(Modifiers::NONE, Key::Escape) || hit(Modifiers::NONE, Key::Enter) || ctx.input(|i| i.pointer.secondary_clicked()) {
+        if self.keys(&ctx) || ctx.input(|i| i.pointer.secondary_clicked()) {
             return ctx.send_viewport_cmd(VC::Close);
-        }
-        if hit(Modifiers::COMMAND, Key::Z) || hit(Modifiers::NONE, Key::Z) {
-            self.lines.pop();
-        }
-        if hit(Modifiers::NONE, Key::C) {
-            self.lines.clear();
-        }
-        for (k, t) in [(Key::P, Tool::Pen), (Key::A, Tool::Arrow), (Key::B, Tool::Box)] {
-            if hit(Modifiers::NONE, k) {
-                self.tool = t;
-            }
-        }
-        for (i, k) in [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5].into_iter().enumerate() {
-            if hit(Modifiers::NONE, k) {
-                self.color = i;
-            }
         }
         let all = ctx.content_rect();
         let resp = ui.interact(all, ui.scope_id().with("board"), egui::Sense::drag()).on_hover_cursor(egui::CursorIcon::Crosshair);
@@ -157,35 +154,85 @@ impl eframe::App for Board {
             }
         }
         // The tools hide while drawing, and come back near the lower edge.
-        let near = ctx.input(|i| i.pointer.latest_pos()).is_some_and(|q| q.y > all.bottom() - 90.0);
-        if !self.drawing && (self.lines.is_empty() || near) {
-            egui::Area::new(egui::Id::unique("pens")).anchor(egui::Align2::CENTER_BOTTOM, [0.0, -20.0]).show(&ctx, |ui| {
-                egui::Frame::new().fill(Color32::from_rgb(25, 27, 33)).corner_radius(10).inner_margin(8.0).show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        for (t, n) in [(Tool::Pen, "Pen"), (Tool::Arrow, "Arrow"), (Tool::Box, "Box")] {
-                            if ui.selectable_label(self.tool == t, n).clicked() {
-                                self.tool = t;
-                            }
-                        }
-                        for (i, c) in COLORS.into_iter().enumerate() {
-                            let (r, resp) = ui.allocate_exact_size(vec2(22.0, 22.0), egui::Sense::click());
-                            ui.painter().circle_filled(r.center(), if self.color == i { 10.0 } else { 7.0 }, c);
-                            if resp.clicked() {
-                                self.color = i;
-                            }
-                        }
-                        if ui.button("Undo").clicked() {
-                            self.lines.pop();
-                        }
-                        if ui.button("Clear").clicked() {
-                            self.lines.clear();
-                        }
-                        if ui.button("Done (Esc)").clicked() {
-                            ctx.send_viewport_cmd(VC::Close);
-                        }
-                    });
-                });
-            });
+        let (pos, down) = ctx.input(|i| (i.pointer.latest_pos(), i.pointer.any_down()));
+        if let Some(q) = pos {
+            // Over a window of their own the pointer is no longer here, and they stay.
+            self.near = q.y > all.bottom() - GAP - 70.0;
         }
+        if self.drawing || !(self.lines.is_empty() || self.near) {
+            return;
+        }
+        let done = if !APART {
+            egui::Area::new(egui::Id::unique("pens")).anchor(egui::Align2::CENTER_BOTTOM, [0.0, -GAP]).show(&ctx, |ui| egui::Frame::new().fill(BACK).corner_radius(10).inner_margin(8.0).show(ui, |ui| self.tools(ui)).inner).inner
+        } else {
+            // A click raises the board above them, so they open again after it.
+            let wait = SORTED.saturating_sub(self.opened.elapsed());
+            let Some(r) = ctx.input(|i| i.viewport().inner_rect).filter(|_| !down && wait.is_zero()) else {
+                return ctx.request_repaint_after(wait.max(Duration::from_millis(30)));
+            };
+            let at = pos2(r.center().x - self.size.x / 2.0, r.bottom() - GAP - self.size.y);
+            let vp = egui::ViewportBuilder::default().with_title("Zigframe pens").with_decorations(false).with_resizable(false).with_always_on_top().with_taskbar(false).with_active(false).with_position(at).with_inner_size(self.size);
+            ctx.show_viewport_immediate(egui::ViewportId::from_hash_of("pens"), vp, |ui, _| {
+                ui.painter().rect_filled(ui.ctx().content_rect(), 0.0, BACK);
+                let r = egui::Frame::new().inner_margin(8.0).show(ui, |ui| self.tools(ui));
+                self.size = r.response.rect.size().ceil();
+                // After a click here the keys come here.
+                self.keys(ui.ctx()) || r.inner
+            })
+        };
+        if done {
+            ctx.send_viewport_cmd(VC::Close);
+        }
+    }
+}
+impl Board {
+    /// True when the drawing is over.
+    fn keys(&mut self, ctx: &egui::Context) -> bool {
+        let hit = |m, k| ctx.input_mut(|i| i.consume_key(m, k));
+        if hit(Modifiers::NONE, Key::Escape) || hit(Modifiers::NONE, Key::Enter) {
+            return true;
+        }
+        if hit(Modifiers::COMMAND, Key::Z) || hit(Modifiers::NONE, Key::Z) {
+            self.lines.pop();
+        }
+        if hit(Modifiers::NONE, Key::C) {
+            self.lines.clear();
+        }
+        for (k, t) in [(Key::P, Tool::Pen), (Key::A, Tool::Arrow), (Key::B, Tool::Box)] {
+            if hit(Modifiers::NONE, k) {
+                self.tool = t;
+            }
+        }
+        for (i, k) in [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5].into_iter().enumerate() {
+            if hit(Modifiers::NONE, k) {
+                self.color = i;
+            }
+        }
+        false
+    }
+    /// The row of pens. True when the drawing is over.
+    fn tools(&mut self, ui: &mut egui::Ui) -> bool {
+        ui.horizontal(|ui| {
+            for (t, n) in [(Tool::Pen, "Pen"), (Tool::Arrow, "Arrow"), (Tool::Box, "Box")] {
+                if ui.selectable_label(self.tool == t, n).clicked() {
+                    self.tool = t;
+                }
+            }
+            for (i, c) in COLORS.into_iter().enumerate() {
+                let (r, resp) = ui.allocate_exact_size(vec2(22.0, 22.0), egui::Sense::click());
+                ui.painter().circle_filled(r.center(), if self.color == i { 10.0 } else { 7.0 }, c);
+                if resp.clicked() {
+                    self.color = i;
+                }
+            }
+            if ui.button("Undo").clicked() {
+                self.lines.pop();
+            }
+            if ui.button("Clear").clicked() {
+                self.lines.clear();
+            }
+            ui.button("Done (Esc)").clicked()
+        })
+        .inner
     }
 }

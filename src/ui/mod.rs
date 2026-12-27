@@ -241,16 +241,17 @@ fn remote_control(ctx: &Context) -> ((Receiver<Remote>, std::sync::mpsc::Sender<
     use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState, hotkey::*};
     let (tx, rx) = channel();
     let rx = (rx, tx.clone());
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     {
         let (tx, ctx) = (tx.clone(), ctx.clone());
         crate::cli::serve_remote(move |r| {
             let _ = tx.send(r);
             ctx.request_repaint();
         });
-        if capture::is_wayland() {
-            return (rx, None, false);
-        }
+    }
+    #[cfg(target_os = "linux")]
+    if capture::is_wayland() {
+        return (rx, None, false);
     }
     let Ok(m) = GlobalHotKeyManager::new() else { return (rx, None, false) };
     let mods = Some(Modifiers::CONTROL | Modifiers::ALT);
