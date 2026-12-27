@@ -1,0 +1,40 @@
+name: Tell me what you think
+description: You tried Zipreel. What worked, and what got in your way?
+body:
+  - type: input
+    id: use
+    attributes:
+      label: What did you make, or want to make?
+      placeholder: A ten minute coding tutorial for YouTube
+    validations:
+      required: true
+  - type: textarea
+    id: stuck
+    attributes:
+      label: Where did you get stuck, or nearly give up?
+    validations:
+      required: true
+  - type: dropdown
+    id: again
+    attributes:
+      label: Will you use it for your next video?
+      options:
+        - "Yes"
+        - Maybe
+        - "No"
+    validations:
+      required: true
+  - type: textarea
+    id: missing
+    attributes:
+      label: What is the one thing it needs before you would use it every time?
+  - type: input
+    id: before
+    attributes:
+      label: What do you use today?
+      placeholder: OBS and DaVinci Resolve
+  - type: input
+    id: system
+    attributes:
+      label: Your system
+      placeholder: Windows 11, or Ubuntu 24.04 with GNOME on Wayland

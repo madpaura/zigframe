@@ -200,6 +200,18 @@ The code: `native/` wraps FFmpeg in a few C functions, `src/capture/` reads the 
 writes takes, `src/render.rs` draws a frame for both the preview and the export
 (`src/canvas.rs` hands each step to the processor or to `src/gpu.rs`), `src/ui/` is the window.
 
+## Feedback
+
+Zipreel is new. It has been tested on a real Linux laptop with X11, and on Windows only in a simulation so far, so reports
+from Windows and Wayland help the most.
+
+- [Tell me what you think](https://github.com/madpaura/zipreel/issues/new?template=feedback.yml), also if you stopped using it
+- [Something is broken](https://github.com/madpaura/zipreel/issues/new?template=bug.yml)
+
+## How it is made
+
+I decide what Zipreel does and try it out. Most of the code is written by Claude, an AI model, and the commits say so.
+
 ## Licence
 
 GPL-3.0-or-later. See [THIRD-PARTY.md](THIRD-PARTY.md) for what is built in.

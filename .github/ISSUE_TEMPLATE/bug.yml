@@ -1,0 +1,39 @@
+name: Something is broken
+description: It crashed, recorded the wrong thing, or the video came out wrong
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+      description: A screenshot helps. Everything here is public, so leave out private recordings.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: What did you do just before?
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Zipreel version
+      description: Shown in Settings
+      placeholder: 0.6.0
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Your system
+      description: On Linux, please add the desktop and whether it is X11 or Wayland
+      placeholder: Windows 11, or Ubuntu 24.04 with GNOME on Wayland
+    validations:
+      required: true
+  - type: textarea
+    id: devices
+    attributes:
+      label: Graphics card and encoders
+      description: For recording or export problems on Linux. Run `zipreel devices` in a terminal and paste what it prints.
+      render: text
