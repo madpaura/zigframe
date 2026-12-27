@@ -54,7 +54,7 @@ fn about(f: &Path) -> (String, PathBuf) {
     let dir = f.parent().unwrap_or(f);
     let draft = saving::draft(f);
     let p = Project::load(if draft.exists() { &draft } else { f }).ok();
-    let own = if f.file_name().is_some_and(|n| n == "project.zipreel") { dir.file_name() } else { f.file_stem() }.unwrap_or_default().to_string_lossy().into_owned();
+    let own = if f.file_name().is_some_and(|n| n == "project.zigframe" || n == "project.zipreel") { dir.file_name() } else { f.file_stem() }.unwrap_or_default().to_string_lossy().into_owned();
     let name = p.as_ref().map(|p| p.name.trim().to_string()).filter(|n| !n.is_empty()).unwrap_or(own);
     let video = p.and_then(|p| p.clips.first().and_then(|c| p.media(c.media)).and_then(|m| m.video.clone().or(m.camera.clone())));
     (name, video.unwrap_or(dir.join("screen.mkv")))
@@ -108,7 +108,7 @@ impl App {
         } else {
             #[cfg(target_os = "macos")]
             if !capture::allowed() {
-                note(ui, "macOS has to let Zipreel see the screen first. Switch Zipreel on under Screen & System Audio Recording, then open Zipreel again.");
+                note(ui, "macOS has to let Zigframe see the screen first. Switch Zigframe on under Screen & System Audio Recording, then open Zigframe again.");
                 if wide_button(ui, icons::SETTINGS, "Open System Settings").clicked() {
                     capture::open_screen_settings();
                 }

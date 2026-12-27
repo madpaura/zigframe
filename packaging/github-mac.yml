@@ -28,7 +28,7 @@ jobs:
           key: mac-${{ github.sha }}-${{ github.run_attempt }}
       - uses: actions/upload-artifact@v4
         if: always()
-        with: { name: Zipreel-mac, path: dist }
+        with: { name: Zigframe-mac, path: dist }
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: mac-check, path: "out/*.*" }

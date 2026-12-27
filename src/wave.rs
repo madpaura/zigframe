@@ -18,7 +18,7 @@ pub struct Wave {
 impl Wave {
     fn open(p: &Path) -> std::io::Result<Wave> {
         let f = std::fs::File::open(p)?;
-        // SAFETY: Zipreel never truncates a sound file once it is in a project.
+        // SAFETY: Zigframe never truncates a sound file once it is in a project.
         let map = unsafe { memmap2::Mmap::map(&f)? };
         if map.len() < 44 {
             return Err(std::io::ErrorKind::UnexpectedEof.into());

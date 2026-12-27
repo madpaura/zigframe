@@ -22,17 +22,17 @@ jobs:
             target/linux
           key: linux-${{ hashFiles('scripts/build-deps.sh', 'scripts/linux.Dockerfile', 'Cargo.lock') }}
           restore-keys: linux-
-      - run: docker build -t zipreel-linux - < scripts/linux.Dockerfile
+      - run: docker build -t zigframe-linux - < scripts/linux.Dockerfile
       - run: rustup toolchain install stable --profile minimal
       - name: Build and test
         run: |
           mkdir -p deps target ~/.cargo/registry
           docker run --rm -v "$PWD:$PWD" -w "$PWD" -v "$HOME/.cargo:/root/.cargo" -v "$HOME/.rustup:/root/.rustup" \
-            -e PATH=/root/.cargo/bin:/usr/local/bin:/usr/bin:/bin zipreel-linux \
+            -e PATH=/root/.cargo/bin:/usr/local/bin:/usr/bin:/bin zigframe-linux \
             sh -c './scripts/build-deps.sh linux && ./scripts/build.sh linux && cargo test --release --locked --target-dir target/linux'
           sudo chown -R "$USER" deps target ~/.cargo ~/.rustup
       - uses: actions/upload-artifact@v4
-        with: { name: bin-linux, path: target/linux/release/zipreel }
+        with: { name: bin-linux, path: target/linux/release/zigframe }
   windows:
     runs-on: ubuntu-24.04
     steps:
@@ -50,7 +50,7 @@ jobs:
       - run: ./scripts/build-deps.sh windows
       - run: ./scripts/build.sh windows
       - uses: actions/upload-artifact@v4
-        with: { name: bin-windows, path: target/windows/x86_64-pc-windows-gnu/release/zipreel.exe }
+        with: { name: bin-windows, path: target/windows/x86_64-pc-windows-gnu/release/zigframe.exe }
   package:
     needs: [linux, windows]
     runs-on: ubuntu-24.04
@@ -63,14 +63,14 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y nsis
       - run: ./scripts/package.sh
       - uses: actions/upload-artifact@v4
-        with: { name: Zipreel, path: dist }
+        with: { name: Zigframe, path: dist }
   try-on-windows:
     needs: package
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-        with: { name: Zipreel, path: dist }
+        with: { name: Zigframe, path: dist }
       - run: ./scripts/try-on-windows.ps1
         shell: pwsh
       - uses: actions/upload-artifact@v4

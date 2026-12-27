@@ -57,7 +57,7 @@ pub struct Manifest {
     /// `keys.txt` holds the shortcuts that were pressed.
     #[serde(default)]
     pub keys: bool,
-    /// Trim suggestion: the moment the user came back to Zipreel to press stop.
+    /// Trim suggestion: the moment the user came back to Zigframe to press stop.
     pub good_until: Option<f64>,
 }
 
@@ -593,7 +593,7 @@ pub fn load_manifest(dir: &Path) -> Res<Manifest> {
 /// Recordings the app never got to open because it or the computer went down.
 pub fn unfinished(base: &Path) -> Vec<PathBuf> {
     let Ok(l) = std::fs::read_dir(base) else { return vec![] };
-    let mut v: Vec<PathBuf> = l.flatten().map(|e| e.path()).filter(|d| d.join("recording.json").exists() && !d.join("project.zipreel").exists()).collect();
+    let mut v: Vec<PathBuf> = l.flatten().map(|e| e.path()).filter(|d| d.join("recording.json").exists() && !crate::names::project(d).exists()).collect();
     v.sort();
     v
 }

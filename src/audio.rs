@@ -161,7 +161,7 @@ mod sys {
         // PulseAudio can turn a client away while it is still settling its login cookie.
         let mut last = String::new();
         for _ in 0..4 {
-            match Client::from_env(c"Zipreel") {
+            match Client::from_env(c"Zigframe") {
                 Ok(c) => return Ok(c),
                 Err(e) => last = e.to_string(),
             }

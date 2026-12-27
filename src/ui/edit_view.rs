@@ -368,7 +368,7 @@ impl App {
             Sel::Join(_) | Sel::None => return false,
         };
         // Something has to be on the computer's clipboard, or Ctrl+V does not reach the app.
-        self.ctx.copy_text("Zipreel".into());
+        self.ctx.copy_text("Zigframe".into());
         self.copied.is_some()
     }
     pub(super) fn paste(&mut self) {

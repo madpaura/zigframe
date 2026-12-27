@@ -5,9 +5,9 @@ set -uo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p out; bad=0
 M=$(mktemp -d)
-hdiutil attach -quiet -nobrowse -mountpoint "$M" dist/Zipreel-*-macos-apple-silicon.dmg || exit 1
-rm -rf out/Zipreel.app; cp -R "$M/Zipreel.app" out/; hdiutil detach -quiet "$M"
-Z=$PWD/out/Zipreel.app/Contents/MacOS/zipreel
+hdiutil attach -quiet -nobrowse -mountpoint "$M" dist/Zigframe-*-macos-apple-silicon.dmg || exit 1
+rm -rf out/Zigframe.app; cp -R "$M/Zigframe.app" out/; hdiutil detach -quiet "$M"
+Z=$PWD/out/Zigframe.app/Contents/MacOS/zigframe
 # Only what every Mac has may be needed to start.
 if otool -L "$Z" | tail -n +2 | grep -vE '^\s+(/usr/lib/|/System/Library/)'; then echo "needs something that is not part of macOS"; bad=1; fi
 
@@ -22,27 +22,27 @@ run() { # must|may name seconds arguments...
   return $r
 }
 run must devices 90 devices
-say -o out/voice.aiff "This is Zipreel on a Mac. It wrote these words down by itself."
+say -o out/voice.aiff "This is Zigframe on a Mac. It wrote these words down by itself."
 afconvert -f WAVE -d LEI16@48000 out/voice.aiff out/voice.wav
 cp assets/icons/512.png out/picture.png
-run must new 60 new out/p.zipreel out/picture.png out/voice.wav
+run must new 60 new out/p.zigframe out/picture.png out/voice.wav
 for f in h264 hevc; do
-  run must "export-$f" 180 export out/p.zipreel "out/$f.mp4" --height 1080 --format $f
-  run must "export-$f-cpu" 180 export out/p.zipreel "out/$f-cpu.mp4" --height 1080 --format $f --cpu
+  run must "export-$f" 180 export out/p.zigframe "out/$f.mp4" --height 1080 --format $f
+  run must "export-$f-cpu" 180 export out/p.zigframe "out/$f-cpu.mp4" --height 1080 --format $f --cpu
 done
-run must still 60 still out/p.zipreel 1 out/still.png
+run must still 60 still out/p.zigframe 1 out/still.png
 run must listen 180 listen out/voice.wav --lang en
 grep -qi words out/listen.txt || { echo "the words are wrong"; bad=1; }
 if run may record 60 record --seconds 5 --fps 60 --keys --out out/take; then
-  run must take 60 new out/take.zipreel out/take
-  run must take-export 120 export out/take.zipreel out/take.mp4
+  run must take 60 new out/take.zigframe out/take
+  run must take-export 120 export out/take.zigframe out/take.mp4
 fi
 run may record-sound 60 record --seconds 3 --system --out out/take-sound
 
 # The window, opened the way the Finder does it.
-open -a "$PWD/out/Zipreel.app" "$PWD/out/p.zipreel"; sleep 12
-pgrep -fl Zipreel.app || { echo "the app is not running"; bad=1; }
+open -a "$PWD/out/Zigframe.app" "$PWD/out/p.zigframe"; sleep 12
+pgrep -fl Zigframe.app || { echo "the app is not running"; bad=1; }
 screencapture -x out/window.png || true
-pkill -f Zipreel.app/Contents/MacOS || true
-ls ~/Library/Logs/DiagnosticReports 2>/dev/null | grep -i zipreel && { cat ~/Library/Logs/DiagnosticReports/zipreel* | head -c 20000; bad=1; }
+pkill -f Zigframe.app/Contents/MacOS || true
+ls ~/Library/Logs/DiagnosticReports 2>/dev/null | grep -i zigframe && { cat ~/Library/Logs/DiagnosticReports/zigframe* | head -c 20000; bad=1; }
 exit $bad

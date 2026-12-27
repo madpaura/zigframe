@@ -2,11 +2,11 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>CFBundleName</key><string>Zipreel</string>
-  <key>CFBundleDisplayName</key><string>Zipreel</string>
-  <key>CFBundleIdentifier</key><string>io.github.madpaura.zipreel</string>
-  <key>CFBundleExecutable</key><string>zipreel</string>
-  <key>CFBundleIconFile</key><string>zipreel</string>
+  <key>CFBundleName</key><string>Zigframe</string>
+  <key>CFBundleDisplayName</key><string>Zigframe</string>
+  <key>CFBundleIdentifier</key><string>io.github.madpaura.zigframe</string>
+  <key>CFBundleExecutable</key><string>zigframe</string>
+  <key>CFBundleIconFile</key><string>zigframe</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
   <key>CFBundleShortVersionString</key><string>@VERSION@</string>
@@ -15,15 +15,15 @@
   <key>LSApplicationCategoryType</key><string>public.app-category.video</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSSupportsAutomaticGraphicsSwitching</key><true/>
-  <key>NSMicrophoneUsageDescription</key><string>Zipreel records your voice with the microphone you choose.</string>
-  <key>NSCameraUsageDescription</key><string>Zipreel shows and records the camera you choose.</string>
+  <key>NSMicrophoneUsageDescription</key><string>Zigframe records your voice with the microphone you choose.</string>
+  <key>NSCameraUsageDescription</key><string>Zigframe shows and records the camera you choose.</string>
   <key>CFBundleDocumentTypes</key>
   <array>
     <dict>
-      <key>CFBundleTypeName</key><string>Zipreel project</string>
+      <key>CFBundleTypeName</key><string>Zigframe project</string>
       <key>CFBundleTypeRole</key><string>Editor</string>
       <key>LSHandlerRank</key><string>Owner</string>
-      <key>LSItemContentTypes</key><array><string>io.github.madpaura.zipreel.project</string></array>
+      <key>LSItemContentTypes</key><array><string>io.github.madpaura.zigframe.project</string></array>
     </dict>
     <dict>
       <key>CFBundleTypeName</key><string>Video, sound or picture</string>
@@ -35,11 +35,11 @@
   <key>UTExportedTypeDeclarations</key>
   <array>
     <dict>
-      <key>UTTypeIdentifier</key><string>io.github.madpaura.zipreel.project</string>
-      <key>UTTypeDescription</key><string>Zipreel project</string>
+      <key>UTTypeIdentifier</key><string>io.github.madpaura.zigframe.project</string>
+      <key>UTTypeDescription</key><string>Zigframe project</string>
       <key>UTTypeConformsTo</key><array><string>public.data</string></array>
       <key>UTTypeTagSpecification</key>
-      <dict><key>public.filename-extension</key><array><string>zipreel</string></array></dict>
+      <dict><key>public.filename-extension</key><array><string>zigframe</string><string>zipreel</string></array></dict>
     </dict>
   </array>
 </dict>

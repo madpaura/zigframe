@@ -115,7 +115,7 @@ impl App {
                 }
             });
         } else if !have {
-            ui.label(RichText::new("Zipreel writes down what you say, on this computer. Nothing is sent anywhere.").color(pal().dim));
+            ui.label(RichText::new("Zigframe writes down what you say, on this computer. Nothing is sent anywhere.").color(pal().dim));
             self.speech_options(ui);
             if primary_icon(ui, icons::CAPTIONS, "Write down my words").clicked() {
                 act = "listen";

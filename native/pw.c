@@ -157,12 +157,12 @@ ZrPw *zr_pw_open(int fd, uint32_t node, int fps) {
     if (!load()) return NULL;
     ZrPw *p = calloc(1, sizeof *p);
     pthread_mutex_init(&p->mu, NULL); pthread_cond_init(&p->cv, NULL);
-    p->loop = p_pw_thread_loop_new("zipreel", NULL);
+    p->loop = p_pw_thread_loop_new("zigframe", NULL);
     p->ctx = p->loop ? p_pw_context_new(p_pw_thread_loop_get_loop(p->loop), NULL, 0) : NULL;
     if (!p->ctx || p_pw_thread_loop_start(p->loop) < 0) goto fail;
     p_pw_thread_loop_lock(p->loop);
     p->core = p_pw_context_connect_fd(p->ctx, fd, NULL, 0);
-    if (p->core) p->stream = p_pw_stream_new(p->core, "zipreel",
+    if (p->core) p->stream = p_pw_stream_new(p->core, "zigframe",
         p_pw_properties_new(PW_KEY_MEDIA_TYPE, "Video", PW_KEY_MEDIA_CATEGORY, "Capture", PW_KEY_MEDIA_ROLE, "Screen", NULL));
     int r = -1;
     if (p->stream) {

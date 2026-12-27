@@ -41,7 +41,7 @@ fn ask_screen() -> bool {
     static ASKED: AtomicBool = AtomicBool::new(false);
     allowed() || (!ASKED.swap(true, Relaxed) && CGRequestScreenCaptureAccess())
 }
-const NOT_ALLOWED: &str = "macOS does not let Zipreel see the screen yet. Open System Settings, Privacy & Security, Screen & System Audio Recording, switch Zipreel on, then open Zipreel again";
+const NOT_ALLOWED: &str = "macOS does not let Zigframe see the screen yet. Open System Settings, Privacy & Security, Screen & System Audio Recording, switch Zigframe on, then open Zigframe again";
 pub fn open_screen_settings() {
     ask_screen();
     let _ = std::process::Command::new("open").arg("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture").spawn();
@@ -56,8 +56,8 @@ pub enum Device {
 pub fn ask_device(d: Device) -> Res<()> {
     let (kind, no) = unsafe {
         match d {
-            Device::Camera => (AVMediaTypeVideo, "macOS does not let Zipreel use the camera. Switch it on in System Settings, Privacy & Security, Camera"),
-            Device::Microphone => (AVMediaTypeAudio, "macOS does not let Zipreel use the microphone. Switch it on in System Settings, Privacy & Security, Microphone"),
+            Device::Camera => (AVMediaTypeVideo, "macOS does not let Zigframe use the camera. Switch it on in System Settings, Privacy & Security, Camera"),
+            Device::Microphone => (AVMediaTypeAudio, "macOS does not let Zigframe use the microphone. Switch it on in System Settings, Privacy & Security, Microphone"),
         }
     };
     let Some(kind) = kind else { return Ok(()) };
@@ -218,7 +218,7 @@ impl Stream {
         let shared = Arc::new(Shared { sound: Mutex::new(sound), ..Default::default() });
         let l = Listener::alloc().set_ivars(shared.clone());
         let l: Retained<Listener> = unsafe { msg_send![super(l), init] };
-        let queue = DispatchQueue::new("app.zipreel.capture", None);
+        let queue = DispatchQueue::new("app.zigframe.capture", None);
         let s = unsafe { SCStream::initWithFilter_configuration_delegate(SCStream::alloc(), filter, conf, Some(ProtocolObject::from_ref(&*l))) };
         let kind = if audio { SCStreamOutputType::Audio } else { SCStreamOutputType::Screen };
         unsafe { s.addStreamOutput_type_sampleHandlerQueue_error(ProtocolObject::from_ref(&*l), kind, Some(&queue)) }.map_err(|e| e.localizedDescription().to_string())?;
@@ -250,8 +250,8 @@ fn filter(c: &SCShareableContent, display: u32) -> Res<(Retained<SCContentFilter
         let (title, app) = unsafe { (w.title(), w.owningApplication()) };
         let (Some(title), Some(app)) = (title, app) else { continue };
         match title.to_string().as_str() {
-            "Zipreel notes" => pids.push(unsafe { app.processID() }),
-            "Zipreel drawing" => {
+            "Zigframe notes" => pids.push(unsafe { app.processID() }),
+            "Zigframe drawing" => {
                 seen.push(-(unsafe { w.windowID() } as i64));
                 keep.push(w);
             }

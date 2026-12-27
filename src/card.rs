@@ -1,5 +1,5 @@
 //! Finds out whether the graphics card can draw the effects. A poor driver can hang or crash the program that asks,
-//! so a second copy of Zipreel tries every card with a test picture, and only a card that passes is used here.
+//! so a second copy of Zigframe tries every card with a test picture, and only a card that passes is used here.
 use crate::canvas::{Canvas, Shot};
 use crate::gpu::{self, Gpu};
 use crate::media::Yuv;
@@ -42,7 +42,7 @@ struct Found {
     why: String,
 }
 fn file() -> Option<PathBuf> {
-    Some(dirs::config_dir()?.join("zipreel").join("graphics.json"))
+    Some(crate::names::config()?.join("graphics.json"))
 }
 fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
@@ -105,7 +105,7 @@ pub fn lost() -> bool {
 }
 
 fn find() -> Result<Arc<Gpu>, String> {
-    if std::env::var_os("ZIPREEL_GPU").is_some_and(|v| v == "off") {
+    if std::env::var_os("ZIGFRAME_GPU").is_some_and(|v| v == "off") {
         return Err("turned off".into());
     }
     if let Some(f) = Found::load() {
@@ -263,7 +263,7 @@ fn scene(g: &Option<Arc<Gpu>>, pic: &Yuv, k: f64, w: usize, h: usize) -> Canvas 
 mod tests {
     use super::*;
 
-    /// Needs a graphics card, or `ZIPREEL_GPU=software` and a software driver.
+    /// Needs a graphics card, or `ZIGFRAME_GPU=software` and a software driver.
     #[test]
     fn card_draws_the_same_and_can_be_lost() {
         let Some(id) = gpu::list().into_iter().next() else { return };

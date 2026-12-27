@@ -58,7 +58,7 @@ pub fn targets() -> Targets {
                 let _ = GetWindowRect(h, &mut r);
             }
             let title = String::from_utf16_lossy(&t[..n.max(0) as usize]);
-            if cloaked == 0 && !title.is_empty() && title != "Zipreel" && title != "Program Manager" && r.right - r.left > 60 && r.bottom - r.top > 60 {
+            if cloaked == 0 && !title.is_empty() && title != "Zigframe" && title != "Program Manager" && r.right - r.left > 60 && r.bottom - r.top > 60 {
                 v.push(Window { title, area: area(r) });
             }
         }

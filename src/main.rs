@@ -18,6 +18,7 @@ mod mac;
 mod media;
 mod mixer;
 mod mouse;
+mod names;
 mod notes;
 mod paint;
 mod person;
@@ -55,8 +56,8 @@ fn main() {
         _ => ui::run(args.first().map(Into::into)),
     };
     if let Err(e) = r {
-        eprintln!("zipreel: {e}");
-        rfd::MessageDialog::new().set_title("Zipreel").set_description(&e).set_level(rfd::MessageLevel::Error).show();
+        eprintln!("zigframe: {e}");
+        rfd::MessageDialog::new().set_title("Zigframe").set_description(&e).set_level(rfd::MessageLevel::Error).show();
         std::process::exit(1);
     }
 }

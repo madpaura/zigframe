@@ -1142,7 +1142,7 @@ impl Project {
     }
     pub fn load(file: &Path) -> Res<Self> {
         let b = std::fs::read(file).map_err(|e| format!("cannot open {}: {e}", file.display()))?;
-        let mut p: Project = serde_json::from_slice(&b).map_err(|e| format!("this is not a Zipreel project: {e}"))?;
+        let mut p: Project = serde_json::from_slice(&b).map_err(|e| format!("this is not a Zigframe project: {e}"))?;
         let dir = file.parent().unwrap_or(Path::new(".")).to_path_buf();
         p.paths(|x| {
             if x.is_relative() {
@@ -1209,9 +1209,9 @@ mod tests {
         let d = std::env::temp_dir().join(format!("zr-proj-{}", std::process::id()));
         let mut p = demo();
         p.media[0].video = Some(d.join("a.mkv"));
-        p.save(&d.join("x.zipreel")).unwrap();
-        assert!(std::fs::read_to_string(d.join("x.zipreel")).unwrap().contains("\"a.mkv\""));
-        assert_eq!(Project::load(&d.join("x.zipreel")).unwrap(), p);
+        p.save(&d.join("x.zigframe")).unwrap();
+        assert!(std::fs::read_to_string(d.join("x.zigframe")).unwrap().contains("\"a.mkv\""));
+        assert_eq!(Project::load(&d.join("x.zigframe")).unwrap(), p);
         std::fs::remove_dir_all(d).unwrap();
     }
 

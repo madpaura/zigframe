@@ -4687,7 +4687,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "zipreel"
+name = "zigframe"
 version = "0.7.0"
 dependencies = [
  "ashpd",

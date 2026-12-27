@@ -9,7 +9,7 @@ use std::sync::Mutex;
 
 static FILES: Mutex<(Vec<PathBuf>, Option<egui::Context>)> = Mutex::new((vec![], None));
 
-/// Files the user opened with Zipreel since the last call.
+/// Files the user opened with Zigframe since the last call.
 pub fn opened() -> Vec<PathBuf> {
     std::mem::take(&mut FILES.lock().unwrap().0)
 }
