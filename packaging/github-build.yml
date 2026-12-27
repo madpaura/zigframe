@@ -1,4 +1,4 @@
-# Builds everything and tries the Windows and Mac apps on real machines.
+# Builds everything and tries the Windows app on a real Windows machine. Macs have github-mac.yml.
 # To turn it on, copy this file to .github/workflows/build.yml in the repository.
 name: Build
 on:
@@ -51,42 +51,6 @@ jobs:
       - run: ./scripts/build.sh windows
       - uses: actions/upload-artifact@v4
         with: { name: bin-windows, path: target/windows/x86_64-pc-windows-gnu/release/zipreel.exe }
-  mac:
-    runs-on: macos-15
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/cache@v4
-        with:
-          path: |
-            deps/macos
-            deps/speech
-            ~/.cargo/registry
-            target/macos
-          key: mac-${{ hashFiles('scripts/build-deps.sh', 'scripts/build-speech.sh', 'Cargo.lock') }}
-          restore-keys: mac-
-      - name: Build tools
-        run: |
-          python3 -m venv "$RUNNER_TEMP/tools"
-          "$RUNNER_TEMP/tools/bin/pip" install "cmake<4" meson ninja
-          echo "$RUNNER_TEMP/tools/bin" >> "$GITHUB_PATH"
-          which pkg-config || brew install pkgconf
-          rustup toolchain install stable --profile minimal --target aarch64-apple-darwin
-      - run: ./scripts/build-deps.sh macos
-      - run: ./scripts/build.sh macos
-      - run: ./scripts/package-mac.sh
-      - uses: actions/upload-artifact@v4
-        with: { name: Zipreel-mac, path: dist }
-      - name: Tests
-        if: always()
-        run: cargo test --release --locked --target-dir target/macos --target aarch64-apple-darwin
-        env: { MACOSX_DEPLOYMENT_TARGET: "13.0" }
-      - name: Use the app
-        if: always()
-        run: ./scripts/try-on-mac.sh
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with: { name: mac-check, path: "out/*.*" }
   package:
     needs: [linux, windows]
     runs-on: ubuntu-24.04

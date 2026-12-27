@@ -1,0 +1,34 @@
+# Builds the Mac app on a real Mac and tries it. It belongs in .github/workflows/mac.yml.
+name: Mac
+on: [push, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  mac:
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            deps/macos
+            deps/speech
+            target/macos
+          key: mac-${{ github.sha }}
+          restore-keys: mac-
+      - run: ./scripts/github-mac.sh
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: |
+            deps/macos
+            deps/speech
+            target/macos
+          key: mac-${{ github.sha }}-${{ github.run_attempt }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: Zipreel-mac, path: dist }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: mac-check, path: "out/*.*" }
