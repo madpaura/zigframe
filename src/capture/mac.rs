@@ -239,7 +239,7 @@ impl Drop for Stream {
     }
 }
 
-/// Everything on a display except our own window and the notes. Drawings on the screen stay in.
+/// Everything on a display except our own window, the notes and the pens. Drawings on the screen stay in.
 /// The numbers tell whether anything about that has changed.
 fn filter(c: &SCShareableContent, display: u32) -> Res<(Retained<SCContentFilter>, Vec<i64>)> {
     let d = unsafe { c.displays() }.iter().find(|d| unsafe { d.displayID() } == display).ok_or("this display is gone")?;
@@ -252,6 +252,8 @@ fn filter(c: &SCShareableContent, display: u32) -> Res<(Retained<SCContentFilter
         match title.to_string().as_str() {
             "Zigframe notes" => pids.push(unsafe { app.processID() }),
             "Zigframe drawing" => {
+                // All of that program is left out, but for the drawing itself.
+                pids.push(unsafe { app.processID() });
                 seen.push(-(unsafe { w.windowID() } as i64));
                 keep.push(w);
             }

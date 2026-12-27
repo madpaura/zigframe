@@ -17,7 +17,8 @@ step() { # name command...
 tools() {
   python3 -m venv "$HOME/zr-tools" && "$HOME/zr-tools/bin/pip" -q install "cmake<4" meson ninja || return 1
   command -v pkg-config || brew install -q pkgconf || return 1
-  rustup toolchain install stable --profile minimal --target aarch64-apple-darwin
+  # GitHub's Mac comes with Rust; asking for an update only adds a download that can fail.
+  cargo --version && rustup target list --installed | grep -qx aarch64-apple-darwin || rustup toolchain install stable --profile minimal --target aarch64-apple-darwin
 }
 export PATH="$HOME/zr-tools/bin:$PATH" MACOSX_DEPLOYMENT_TARGET=13.0
 step tools tools && step libraries ./scripts/build-deps.sh macos && step app ./scripts/build.sh macos && step package ./scripts/package-mac.sh || exit 1

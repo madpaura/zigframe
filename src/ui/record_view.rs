@@ -55,8 +55,11 @@ fn image(f: &Yuv) -> ColorImage {
     ColorImage::new([f.w, f.h], f.to_rgba().chunks_exact(4).map(|c| Color32::from_rgb(c[0], c[1], c[2])).collect())
 }
 
-/// Name and picture of a project on the list.
-fn about(f: &Path) -> (String, PathBuf) {
+/// Name and picture of a project on the list, unless it was deleted.
+fn about(f: &Path) -> Option<(String, PathBuf)> {
+    crate::names::is_there(f).then(|| face(f))
+}
+fn face(f: &Path) -> (String, PathBuf) {
     let dir = f.parent().unwrap_or(f);
     let draft = saving::draft(f);
     let p = Project::load(if draft.exists() { &draft } else { f }).ok();
@@ -92,7 +95,8 @@ impl App {
             });
         });
         egui::CentralPanel::default().frame(egui::Frame::new().fill(p.bg).inner_margin(20.0)).show(ui, |ui| {
-            let recent_h = if self.set.recent.is_empty() { 70.0 } else { 172.0 };
+            let recent = self.on_the_list();
+            let recent_h = if recent.is_empty() { 70.0 } else { 172.0 };
             let h = (ui.available_height() - recent_h).max(160.0);
             let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
             self.stage(ui, r);
@@ -105,7 +109,7 @@ impl App {
                     }
                 });
             });
-            self.recent(ui);
+            self.recent(ui, recent);
         });
     }
 
@@ -394,8 +398,17 @@ impl App {
         }
     }
 
-    fn recent(&mut self, ui: &mut Ui) {
-        if self.set.recent.is_empty() {
+    /// Your videos: file, name and picture. An open project is there even before it is saved.
+    fn on_the_list(&mut self) -> Vec<(PathBuf, String, PathBuf)> {
+        let open = self.doc.as_ref().map(|d| &d.file);
+        let cards = &mut self.cards;
+        self.set.recent.iter().filter_map(|f| {
+            let (name, video) = cards.entry(f.clone()).or_insert_with(|| about(f)).clone().or_else(|| (open == Some(f)).then(|| face(f)))?;
+            Some((f.clone(), name, video))
+        }).collect()
+    }
+    fn recent(&mut self, ui: &mut Ui, list: Vec<(PathBuf, String, PathBuf)>) {
+        if list.is_empty() {
             ui.label(RichText::new("Your recordings and projects show up here.").color(pal().dim));
             return;
         }
@@ -403,15 +416,14 @@ impl App {
         egui::ScrollArea::horizontal().auto_shrink([false, true]).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 12.0;
-                for f in &self.set.recent {
-                    let (name, video) = self.cards.entry(f.clone()).or_insert_with(|| about(f)).clone();
+                for (f, name, video) in &list {
                     let now = self.doc.as_ref().is_some_and(|d| d.file == *f);
                     ui.vertical(|ui| {
                         ui.set_width(150.0);
                         ui.spacing_mut().item_spacing.y = 4.0;
                         let resp = tile(ui, vec2(150.0, 84.0), now, &format!("Open {name}"), |p, r| {
                             p.rect_filled(r, 7.0, pal().raised);
-                            match crate::film::poster(p.ctx(), &video) {
+                            match crate::film::poster(p.ctx(), video) {
                                 Some(t) => look_view::cover(p, r, &t, 7.0),
                                 None => drop(p.text(r.center(), egui::Align2::CENTER_CENTER, icons::FILM, icon_font(24.0), pal().dim)),
                             }

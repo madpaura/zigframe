@@ -42,8 +42,10 @@ pub fn run(args: &[String]) -> Option<i32> {
         "listen" => listen(&args[1..]),
         "bench-gpu" => bench_gpu(&args[1..]),
         "still" => still(&args[1..]),
-        #[cfg(target_os = "linux")]
+        #[cfg(unix)]
         c @ ("toggle" | "pause" | "draw") => send_remote(c),
+        #[cfg(windows)]
+        "toggle" | "pause" | "draw" => Err("on Windows, use Ctrl+Alt+R, Ctrl+Alt+P and Ctrl+Alt+A".into()),
         #[cfg(target_os = "linux")]
         "install" => install(),
         "--version" | "-V" => {
@@ -51,7 +53,7 @@ pub fn run(args: &[String]) -> Option<i32> {
             Ok(())
         }
         "--help" | "-h" | "help" => {
-            println!("zigframe [project or video]        open the app\nzigframe toggle | pause | draw     start or stop, pause, or draw on the picture in the running app (bind these to a desktop shortcut)\nzigframe install                   add Zigframe to your app menu (Linux)\nzigframe devices                   list screens, cameras, microphones and encoders\nzigframe record --seconds N [--out DIR] [--fps 30|60] [--region X,Y,W,H] [--mic] [--system] [--camera | --cameras N] [--keys] [--cpu]\nzigframe new PROJECT FILE|RECORDING...   start a project from files\nzigframe export PROJECT OUT.mp4 [--height 1080] [--fps N] [--quality 0-100] [--effort 0-2] [--max-mb N] [--format h264|hevc|av1] [--from S] [--to S] [--srt] [--cpu]\nzigframe zoom-clicks PROJECT [SCALE]     zoom in wherever the mouse was clicked\nzigframe captions PROJECT OUT.srt [--lang en] [--translate]   write down the words and save subtitles\nzigframe follow-blurs PROJECT   keep every blur on what it covers\nzigframe still PROJECT SECONDS OUT.png");
+            println!("zigframe [project or video]        open the app\nzigframe toggle | pause | draw     start or stop, pause, or draw on the picture in the running app (Linux and Mac; bind these to a desktop shortcut)\nzigframe install                   add Zigframe to your app menu (Linux)\nzigframe devices                   list screens, cameras, microphones and encoders\nzigframe record --seconds N [--out DIR] [--fps 30|60] [--region X,Y,W,H] [--mic] [--system] [--camera | --cameras N] [--keys] [--cpu]\nzigframe new PROJECT FILE|RECORDING...   start a project from files\nzigframe export PROJECT OUT.mp4 [--height 1080] [--fps N] [--quality 0-100] [--effort 0-2] [--max-mb N] [--format h264|hevc|av1] [--from S] [--to S] [--srt] [--cpu]\nzigframe zoom-clicks PROJECT [SCALE]     zoom in wherever the mouse was clicked\nzigframe captions PROJECT OUT.srt [--lang en] [--translate]   write down the words and save subtitles\nzigframe follow-blurs PROJECT   keep every blur on what it covers\nzigframe still PROJECT SECONDS OUT.png");
             Ok(())
         }
         _ => return None,
@@ -356,17 +358,17 @@ fn still(args: &[String]) -> media::Res<()> {
     export::still(&p, t.parse().map_err(|_| "bad time")?, p.aspect.size(1080), PathBuf::from(out).as_path())
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 fn remote_path() -> PathBuf {
     dirs::runtime_dir().unwrap_or_else(std::env::temp_dir).join("zigframe.sock")
 }
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 fn send_remote(what: &str) -> media::Res<()> {
     use std::io::Write;
     std::os::unix::net::UnixStream::connect(remote_path()).and_then(|mut s| s.write_all(what.as_bytes())).map_err(|_| "Zigframe is not running".into())
 }
 /// Lets a desktop shortcut control the running window.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 pub fn serve_remote(f: impl Fn(crate::ui::Remote) + Send + 'static) {
     use std::io::Read;
     let p = remote_path();

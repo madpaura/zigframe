@@ -122,6 +122,10 @@ impl Settings {
     pub fn add_recent(&mut self, p: PathBuf) {
         self.recent.retain(|r| *r != p);
         self.recent.insert(0, p);
-        self.recent.truncate(12);
+        // What was deleted goes first. It is not shown, but may come back with a drive that is not plugged in.
+        while self.recent.len() > 12 {
+            let i = self.recent.iter().skip(1).rposition(|r| !crate::names::is_there(r)).map_or(self.recent.len() - 1, |i| i + 1);
+            self.recent.remove(i);
+        }
     }
 }

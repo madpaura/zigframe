@@ -23,6 +23,10 @@ pub fn project(dir: &Path) -> PathBuf {
     let old = dir.join("project.zipreel");
     if old.exists() || crate::ui::draft(&old).exists() { old } else { dir.join("project.zigframe") }
 }
+/// Whether there is still something to open: a project, its unsaved changes, or a recording without a project yet.
+pub fn is_there(f: &Path) -> bool {
+    f.exists() || crate::ui::draft(f).exists() || f.with_file_name("recording.json").exists()
+}
 pub fn is_project(f: &Path) -> bool {
     f.extension().is_some_and(|e| PROJECT.iter().any(|p| e == *p))
 }
@@ -36,8 +40,13 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         assert_eq!(project(&d), d.join("project.zigframe"));
+        assert!(!is_there(&project(&d)));
+        std::fs::write(d.join("recording.json"), "").unwrap();
+        assert!(is_there(&project(&d)));
+        std::fs::remove_file(d.join("recording.json")).unwrap();
         std::fs::write(d.join("project.zipreel.unsaved"), "").unwrap();
         assert_eq!(project(&d), d.join("project.zipreel"));
+        assert!(is_there(&project(&d)));
         assert!(is_project(Path::new("a.zipreel")) && is_project(Path::new("a.zigframe")) && !is_project(Path::new("a.mp4")));
         assert_eq!(videos(&d), d.join("Zigframe"));
         std::fs::create_dir(d.join("Zipreel")).unwrap();
