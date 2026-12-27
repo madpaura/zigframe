@@ -124,7 +124,7 @@ impl App {
         });
     }
 
-    fn add_sound(&mut self, name: &str) {
+    pub(super) fn add_sound(&mut self, name: &str) {
         let Some(d) = &mut self.doc else { return };
         let file = d.cache().join(format!("{name}.wav"));
         let dur = match d.p.media.iter().find(|m| m.system.as_ref() == Some(&file)) {

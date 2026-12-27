@@ -173,3 +173,7 @@ pub const SPLINE: &str = "\u{e38b}";
 pub const SLIDERS_HORIZONTAL: &str = "\u{e29a}";
 pub const SLIDERS_VERTICAL: &str = "\u{e162}";
 pub const DIAMOND: &str = "\u{e2d2}";
+pub const ARROW_LEFT: &str = "\u{e048}";
+pub const ARROW_RIGHT: &str = "\u{e049}";
+pub const ARROW_UP: &str = "\u{e04a}";
+pub const ARROW_DOWN: &str = "\u{e042}";

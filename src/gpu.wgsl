@@ -283,12 +283,11 @@ fn fs(v: Mid) -> @location(0) vec4f {
             return s * v.a.w;
         }
         case 10u: { return picture(v, p); }
-        // Another canvas: a = the part of it, b = where it goes, c = opacity, edge and softness of a wipe.
+        // Another canvas: a = the part of it, b = where it goes, c = opacity.
         case 11u: {
             let pace = v.a.zw / v.b.zw;
             let c = resample(t0, (p - v.b.xy) * pace + v.a.xy - 0.5, pace, false);
             a = v.c.x;
-            if v.c.z > 0.0 { a *= clamp((v.c.y - floor(p.x)) / v.c.z + 0.5, 0.0, 1.0); }
             return vec4f(c.xyz, 1.0) * a;
         }
         // A leaning canvas: a, b, c = the way back to it, d = the part that leans, e.x = soft edge.
@@ -332,6 +331,8 @@ fn fs(v: Mid) -> @location(0) vec4f {
             if p.x < size.x / 2.0 { return vec4f(textureSampleLevel(t0, smooth_, q / size, 0.0).y); }
             return vec4f(textureSampleLevel(t0, smooth_, (q - vec2f(size.x, 0.0)) / size, 0.0).z);
         }
+        // Between two clips.
+        case 18u: { return vec4f(joined(v, p), 1.0); }
         default: {}
     }
     a = clamp(a, 0.0, 1.0);

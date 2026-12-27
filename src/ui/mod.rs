@@ -6,6 +6,7 @@ mod words_view;
 mod export_view;
 pub mod icons;
 mod item_view;
+mod join_view;
 mod look_view;
 mod saving;
 pub(crate) use saving::draft;
@@ -94,6 +95,8 @@ enum Sel {
     None,
     Clip(Id),
     Overlay(Id),
+    /// The transition into this clip.
+    Join(Id),
 }
 /// What the right side shows.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -129,6 +132,8 @@ struct Doc {
     sent: Project,
     sel: Sel,
     player: Player,
+    /// Playing stops here.
+    until: Option<f64>,
     tex: Option<egui::TextureHandle>,
     tl: timeline::View,
     drag: Option<edit_view::StageDrag>,
@@ -140,7 +145,7 @@ struct Doc {
 impl Doc {
     fn new(p: Project, file: PathBuf, ctx: &Context) -> Doc {
         let player = Player::new(Arc::new(p.clone()), ctx.clone());
-        Doc { committed: p.clone(), kept: p.clone(), fresh: !file.exists(), region: None, shown: Sel::None, every: true, sent: p.clone(), file, undo: vec![], redo: vec![], quiet_since: Instant::now(), sel: Sel::None, player, tex: None, tl: Default::default(), drag: None, pauses: None, side: Side::Look, words: Default::default(), voice: None, p }
+        Doc { committed: p.clone(), kept: p.clone(), fresh: !file.exists(), region: None, shown: Sel::None, every: true, sent: p.clone(), file, undo: vec![], redo: vec![], quiet_since: Instant::now(), sel: Sel::None, player, until: None, tex: None, tl: Default::default(), drag: None, pauses: None, side: Side::Look, words: Default::default(), voice: None, p }
     }
     /// Imported sound and other working files of this project.
     fn cache(&self) -> PathBuf {
@@ -210,6 +215,7 @@ pub struct App {
     /// A name being typed for a new style, and whether texts and pictures go with it.
     new_style: Option<(String, bool)>,
     copied: Option<edit_view::Copied>,
+    samples: join_view::Samples,
     /// Font names on this computer; filled in the background.
     fonts: Arc<Mutex<Vec<String>>>,
     remote: Receiver<Remote>,
@@ -351,6 +357,7 @@ impl App {
             marked: None,
             new_style: None,
             copied: None,
+            samples: Default::default(),
             fonts: { let f: Arc<Mutex<Vec<String>>> = Default::default(); let g = f.clone(); std::thread::spawn(move || { let v = crate::text::Fonts::families(); *g.lock().unwrap() = v; }); f },
             remote: remote.0,
             scripts: Default::default(),
@@ -866,7 +873,7 @@ impl App {
             if d.sel != d.shown {
                 // A title or a zoom shows its own settings. A clip does not push away what the user is looking at.
                 match d.sel {
-                    Sel::Overlay(_) => d.side = Side::Item,
+                    Sel::Overlay(_) | Sel::Join(_) => d.side = Side::Item,
                     Sel::None if d.side == Side::Item => d.side = Side::Look,
                     _ => {}
                 }

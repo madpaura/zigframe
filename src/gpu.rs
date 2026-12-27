@@ -1,5 +1,6 @@
 //! Drawing on the graphics card. A frame is first written down as a list of steps and then drawn in one go.
 //! The same steps exist for the processor in `paint`, `effects` and `scale`; `canvas` picks one or the other.
+use crate::joins::Turn;
 use crate::media::{View, Yuv};
 use crate::paint;
 use crate::project::*;
@@ -66,6 +67,7 @@ enum Src {
     Planes(Arc<Planes>, Option<Arc<Tex>>),
     One(Arc<Tex>),
     Layer(Arc<Layer>),
+    Two(Arc<Layer>, Arc<Layer>),
     /// This canvas as it is so far.
     Own,
     /// This canvas in coarse cells: corners and cell size.
@@ -234,55 +236,56 @@ impl Layer {
         let s = Step { a: four(crop), b: four(to), c: [radius as f32, b(sharp), 1.0, b(flip)], d: [tune.light as f32, tune.contrast as f32, tune.colour as f32, tune.warmth as f32], e, ..Default::default() };
         self.put(10, RectF::new(x0, y0, x1 - x0, y1 - y0), s, Src::Planes(p.clone(), mask));
     }
-    /// Another canvas over this one. `wipe` is the place of an edge and its softness.
-    pub fn layer(&mut self, l: Layer, from: RectF, to: RectF, k: f64, wipe: Option<(f64, f64)>) {
-        let (edge, soft) = wipe.unwrap_or_default();
-        self.put(11, to, Step { a: four(from), b: four(to), c: [k as f32, edge as f32, soft as f32, 0.0], ..Default::default() }, Src::Layer(Arc::new(l)));
+    /// Another canvas over this one.
+    pub fn layer(&mut self, l: Layer, from: RectF, to: RectF, k: f64) {
+        self.put(11, to, Step { a: four(from), b: four(to), c: [k as f32, 0.0, 0.0, 0.0], ..Default::default() }, Src::Layer(Arc::new(l)));
     }
     /// The average of several pictures of one moment.
     pub fn average(v: Vec<Layer>) -> Layer {
         let mut o = Layer { deep: true, ..Layer::new(v[0].w, v[0].h) };
         for (i, l) in v.into_iter().enumerate() {
-            o.layer(l, o.all(), o.all(), 1.0 / (i + 1) as f64, None);
+            o.layer(l, o.all(), o.all(), 1.0 / (i + 1) as f64);
         }
         o
     }
-    /// The picture between two clips; the same moves as in `effects::join`.
-    pub fn join(how: Join, a: Layer, b: Layer, k: f64) -> Layer {
-        let all = a.all();
-        let (w, h) = (all.w, all.h);
-        let e = k * k * (3.0 - 2.0 * k);
-        let mut o = if k < 0.5 || !matches!(how, Join::Cut | Join::Glide | Join::Flash) { a } else { return Self::flash(how, b, k) };
-        match how {
-            Join::Cut | Join::Glide => {}
-            Join::Flash => return Self::flash(how, o, k),
-            Join::Dissolve => o.layer(b, all, all, e, None),
-            Join::Slide => {
-                let by = ((w * e / 2.0) as usize) as f64 * 2.0;
-                let mut n = Layer::new(o.w, o.h);
-                n.layer(o, all, RectF { x: -by, ..all }, 1.0, None);
-                n.layer(b, all, RectF { x: w - by, ..all }, 1.0, None);
-                return n;
+    /// The picture between two clips; the same as `effects::join`.
+    pub fn join(turn: &Turn, a: Layer, b: Layer) -> Layer {
+        let (all, k) = (a.all(), turn.k);
+        match turn.how {
+            Join::Cut | Join::Glide => if k < 0.5 { a } else { b },
+            Join::Dissolve => {
+                let mut o = a;
+                o.layer(b, all, all, k * k * (3.0 - 2.0 * k));
+                o
             }
-            Join::Wipe => {
-                let soft = w * 0.08;
-                o.layer(b, all, all, 1.0, Some((e * (w + soft) - soft / 2.0, soft)));
+            Join::Flash => {
+                let mut o = if k < 0.5 { a } else { b };
+                o.fill([255; 3], (1.0 - (2.0 * k - 1.0).abs()).powf(0.7));
+                o
             }
-            Join::Zoom => {
-                let near = |z: f64| RectF::new(w * (1.0 - 1.0 / z) / 2.0, h * (1.0 - 1.0 / z) / 2.0, w / z, h / z);
-                let mut n = Layer::new(o.w, o.h);
-                n.layer(o, near(1.0 + 1.2 * k * k), all, 1.0, None);
-                n.layer(b, near(1.0 + 0.6 * (1.0 - k).powi(2)), all, ((k - 0.25) * 2.0).clamp(0.0, 1.0), None);
-                return n;
+            _ => {
+                let p = turn.plan(a.w, a.h);
+                let mut o = Layer::new(a.w / p.less, a.h / p.less);
+                let small = |l: Layer| {
+                    if p.less == 1 {
+                        return l;
+                    }
+                    let mut s = Layer::new(o.w, o.h);
+                    s.layer(l, all, s.all(), 1.0);
+                    s
+                };
+                let pair = Src::Two(Arc::new(small(a)), Arc::new(small(b)));
+                let light = |c: [f32; 3]| [c[0], c[1], c[2], 1.0];
+                let s = Step { a: [p.id as f32, p.k, p.px, p.open], b: [p.dir.x, p.dir.y, p.half.x, p.half.y], c: [p.taps as f32, 0.0, 0.0, 0.0], d: light(p.glow[0]), e: light(p.glow[1]), ..Default::default() };
+                o.put(18, o.all(), s, pair);
+                if p.less == 1 {
+                    return o;
+                }
+                let mut big = Layer::new(all.w as usize, all.h as usize);
+                big.layer(o.clone(), o.all(), all, 1.0);
+                big
             }
         }
-        o
-    }
-    fn flash(how: Join, mut l: Layer, k: f64) -> Layer {
-        if how == Join::Flash {
-            l.fill([255; 3], (1.0 - (2.0 * k - 1.0).abs()).powf(0.7));
-        }
-        l
     }
     /// Leans the part of `flat` inside `r` in space over this canvas; see `effects::lean`.
     pub fn lean(&mut self, flat: Layer, r: RectF, margin: f64, tilt: (f64, f64), view: (f64, f64, f64)) {
@@ -310,7 +313,7 @@ impl Layer {
         self.put(16, self.all(), Step { a, b, c: glow, d, ..Default::default() }, Src::None);
     }
     fn count(&self) -> usize {
-        self.steps.iter().map(|(_, s)| 1 + match s { Src::Layer(l) => l.count(), Src::Cells(..) => 1, _ => 0 }).sum()
+        self.steps.iter().map(|(_, s)| 1 + match s { Src::Layer(l) => l.count(), Src::Two(a, b) => a.count() + b.count(), Src::Cells(..) => 1, _ => 0 }).sum()
     }
 }
 
@@ -375,6 +378,15 @@ pub fn open(card: &str) -> Result<Arc<Gpu>, String> {
     Gpu::with(&a).map(Arc::new)
 }
 
+/// Everything the card runs, with the numbers of the transitions filled in.
+fn program() -> String {
+    let mut s = format!("{}\n{}", include_str!("gpu.wgsl"), include_str!("joins.wgsl"));
+    for x in crate::joins::GROUPS.iter().flat_map(|g| g.1) {
+        s += &format!("const {}_ = {}u;\n", format!("{:?}", x.how).to_uppercase(), x.how as u32);
+    }
+    s
+}
+
 struct Run<'a> {
     enc: &'a mut wgpu::CommandEncoder,
     steps: Vec<Step>,
@@ -398,7 +410,7 @@ impl Gpu {
             }
         }));
         dev.set_device_lost_callback(move |_, _| b2.store(true, Relaxed));
-        let code = dev.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(include_str!("gpu.wgsl").into()) });
+        let code = dev.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(program().into()) });
         let tex = |n| wgpu::BindGroupLayoutEntry {
             binding: n,
             visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
@@ -525,16 +537,22 @@ impl Gpu {
             t
         };
         for (s, src) in &l.steps {
+            let mut other = None;
             // Whatever another picture is needed for has to be ready before this one goes on.
             let ready = match src {
-                Src::Layer(_) | Src::Own | Src::Cells(..) => {
-                    if first && !matches!(src, Src::Layer(_)) {
+                Src::Layer(_) | Src::Two(..) | Src::Own | Src::Cells(..) => {
+                    if first && !matches!(src, Src::Layer(_) | Src::Two(..)) {
                         drop(self.pass(r, &to, true));
                         first = false;
                     }
                     pass = None;
                     match src {
                         Src::Layer(l) => Some(self.run(l, r)),
+                        Src::Two(a, b) => {
+                            let a = self.run(a, r);
+                            other = Some(self.run(b, r));
+                            Some(a)
+                        }
                         Src::Own => Some(copy(r)),
                         Src::Cells(c, cell) => {
                             let own = copy(r);
@@ -555,7 +573,7 @@ impl Gpu {
             let group = match src {
                 Src::Planes(p, m) => Some(self.bind([p.p[0].view(), p.p[1].view(), p.p[2].view(), m.as_ref().map_or(b, |m| m.view())])),
                 Src::One(t) => Some(self.bind([t.view(), b, b, b])),
-                _ => ready.as_ref().map(|t| self.bind([t.view(), b, b, b])),
+                _ => ready.as_ref().map(|t| self.bind([t.view(), other.as_ref().map_or(b, |t| t.view()), b, b])),
             };
             if pass.is_none() {
                 pass = Some(self.pass(r, &to, std::mem::take(&mut first)));

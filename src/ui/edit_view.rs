@@ -71,6 +71,12 @@ impl App {
             });
             return;
         };
+        if let Some(t) = d.until {
+            if !d.player.playing() || d.player.time() >= t {
+                d.player.play(false);
+                d.until = None;
+            }
+        }
         if let Some(i) = d.player.take_frame() {
             match &mut d.tex {
                 Some(t) => t.set(i, TextureOptions::LINEAR),
@@ -78,7 +84,7 @@ impl App {
             }
         }
         let p = pal();
-        egui::Panel::bottom("tl").default_size(272.0).size_range(200.0..=580.0).resizable(true).frame(egui::Frame::new().fill(p.panel)).show(ui, |ui| {
+        egui::Panel::bottom("tl").default_size(306.0).size_range(200.0..=580.0).resizable(true).frame(egui::Frame::new().fill(p.panel)).show(ui, |ui| {
             self.strip(ui);
             let act = self.doc.as_mut().and_then(|d| timeline::show(ui, d));
             if let Some(a) = act {
@@ -103,6 +109,7 @@ impl App {
         ui.spacing_mut().item_spacing.y = 2.0;
         let (i, l) = match d.sel {
             Sel::Overlay(id) => d.p.overlays.iter().find(|o| o.id == id).map_or((icons::FILM, "Clip"), |o| super::timeline::face(&o.kind)),
+            Sel::Join(_) => (icons::BLEND, "Transition"),
             _ => (icons::FILM, "Clip"),
         };
         let tabs = [
@@ -211,6 +218,7 @@ impl App {
                     b(ui, live, icons::SCISSORS, "Split", "Cut at the playhead (S). Q and W trim before and after it", "split");
                     b(ui, any, icons::TRASH_2, "Delete", "Remove what is selected and close the gap (Delete)", "delete");
                     b(ui, live, icons::SNOWFLAKE, "Freeze", "Hold the picture at the playhead for two seconds", "freeze");
+                    b(ui, live, icons::BLEND, "Transition", "How one clip turns into the next (X)", "transition");
                     b(ui, live, icons::EAR, "Pauses", "Find silent stretches and cut them all at once", "pauses");
                     gap(ui);
                     b(ui, live, icons::TYPE, "Text", "Title, name tag, caption and more", "text");
@@ -330,6 +338,7 @@ impl App {
                 }
             }
             Sel::Overlay(id) => d.p.overlays.retain(|o| o.id != id),
+            Sel::Join(id) => d.p.clips.iter_mut().filter(|c| c.id == id).for_each(|c| c.join = Join::Cut),
             Sel::None => {}
         }
         d.sel = Sel::None;
@@ -356,7 +365,7 @@ impl App {
                 let m = if let Kind::Audio { media, .. } = o.kind { d.p.media(media).cloned() } else { None };
                 Copied::Overlay(o.clone(), m)
             }),
-            Sel::None => return false,
+            Sel::Join(_) | Sel::None => return false,
         };
         // Something has to be on the computer's clipboard, or Ctrl+V does not reach the app.
         self.ctx.copy_text("Zigframe".into());
@@ -422,7 +431,7 @@ impl App {
     pub(super) fn edit_keys(&mut self) {
         let ctx = self.ctx.clone();
         let hit = |k: Key| ctx.input_mut(|i| i.consume_key(Modifiers::NONE, k));
-        for (k, act) in [(Key::S, "split"), (Key::Delete, "delete"), (Key::Backspace, "delete"), (Key::Q, "trim-before"), (Key::W, "trim-after"), (Key::M, "chapter"), (Key::T, "text"), (Key::Z, "zoom"), (Key::B, "blur"), (Key::Escape, "clear")] {
+        for (k, act) in [(Key::S, "split"), (Key::Delete, "delete"), (Key::Backspace, "delete"), (Key::Q, "trim-before"), (Key::W, "trim-after"), (Key::M, "chapter"), (Key::T, "text"), (Key::Z, "zoom"), (Key::B, "blur"), (Key::X, "transition"), (Key::Escape, "clear")] {
             if hit(k) {
                 self.run(act);
             }
@@ -551,7 +560,7 @@ impl App {
                     }
                 }
             }
-            Sel::None => {}
+            Sel::Join(_) | Sel::None => {}
         }
         let clip = ui.painter_at(pic.expand(2.0));
         if let Some((b, sizable)) = boxed {
@@ -621,7 +630,7 @@ impl App {
                         }
                     }
                 }
-                Sel::None => {}
+                Sel::Join(_) | Sel::None => {}
             }
         }
         if resp.drag_stopped() {

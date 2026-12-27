@@ -254,7 +254,7 @@ fn scene(g: &Option<Arc<Gpu>>, pic: &Yuv, k: f64, w: usize, h: usize) -> Canvas 
     let leaning = Canvas::lean(c, back, r, 6.0, (8.0 * k, -5.0), (1.0 + 0.3 * k, 0.1 * k, 0.1 * k));
     let mut next = Canvas::new(g, w, h);
     next.video(&pic.view(), all, at(0.0, 0.0, 1.0, 1.0), 0.0, &tune);
-    let mut o = Canvas::join(Join::Wipe, leaning, next, 0.3 + 0.2 * k);
+    let mut o = Canvas::join(&crate::joins::Turn::new(Join::Wipe, 0.3 + 0.2 * k), leaning, next);
     o.darken(0.9);
     o
 }

@@ -179,7 +179,7 @@ fn group(l: &Look) -> Group {
 const PLAIN: [Rgb; 12] = [[0, 0, 0], [245, 245, 247], [30, 41, 59], [17, 94, 89], [30, 58, 138], [91, 33, 182], [190, 24, 93], [185, 28, 28], [234, 88, 12], [255, 214, 0], [22, 163, 74], [148, 163, 184]];
 
 /// Tiles of equal size, so many in a row.
-fn grid<T>(ui: &mut Ui, across: usize, all: impl IntoIterator<Item = T>, h: f32, mut one: impl FnMut(&mut Ui, egui::Vec2, T)) {
+pub(super) fn grid<T>(ui: &mut Ui, across: usize, all: impl IntoIterator<Item = T>, h: f32, mut one: impl FnMut(&mut Ui, egui::Vec2, T)) {
     let w = (ui.available_width() - 8.0 * (across - 1) as f32) / across as f32;
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing = vec2(8.0, 8.0);

@@ -21,6 +21,9 @@ static ALL: &[Cmd] = &[
     ("freeze", icons::SNOWFLAKE, "Freeze the picture", ""),
     ("mute", icons::VOLUME_X, "Mute or bring back the sound", ""),
     ("pauses", icons::EAR, "Cut pauses", ""),
+    ("transition", icons::BLEND, "Add a transition between two clips", "X"),
+    ("join-all", icons::BLEND, "Transition on every cut", ""),
+    ("join-none", icons::ERASER, "Remove every transition", ""),
     ("polish", icons::WAND_SPARKLES, "Polish the video for me", ""),
     ("text", icons::TYPE, "Add text", "T"),
     ("zoom", icons::ZOOM_IN, "Add zoom", "Z"),
@@ -169,6 +172,9 @@ impl App {
                 let k = shape(f, d);
                 self.add_overlay(3.0, k);
             }
+            "transition" if live => self.add_join(),
+            "join-play" => self.play_join(),
+            "join-all" | "join-none" => self.all_joins(act == "join-all"),
             "chapter" => self.add_marker(),
             "look" => d.side = Side::Look,
             "themes" => d.side = Side::Themes,
