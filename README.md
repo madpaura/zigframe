@@ -5,7 +5,7 @@ Runs on Windows and Linux laptops. One download, nothing else to install.
 
 [**Download**](https://github.com/madpaura/zipreel/releases/latest) · [What it does](#what-it-does) · [Install](#install) · [All features](#record) · [Keys](#keys)
 
-![The Zigframe editor: a screen recording with a camera circle and captions on a moving violet background, tools and timeline below](docs/editor.webp)
+![The Zigframe editor: a screen recording with a camera circle and captions on a moving violet background, and below it a timeline with rows for text, zoom, blur, transitions, clips and sound](docs/editor.webp)
 
 <!-- Video 1: put the cursor on the empty line below and drop zigframe-tour.mp4 -->
 
@@ -38,22 +38,22 @@ Zigframe remembers your mouse. It can zoom in on every click, or glide after the
 
 Drag over a part of the timeline to cut it, slow it down, blur it or add text.
 
-![A part of the timeline is selected and cut out](docs/select.webp)
+![A mistake is selected on the timeline and cut out, then another part is selected and the tools for it are shown](docs/select.webp)
 
 Captions are made on your own computer, without sending your voice anywhere. Delete a word and that moment is gone from the video too.
 
-![Captions appear, and words deleted from the text are cut from the video](docs/captions.webp)
+![Captions are switched on, and an "um" deleted from the text is cut from the video](docs/captions.webp)
 
 Long silences go in one step.
 
-![Silent parts are marked in red and removed](docs/pauses.webp)
+![Six silent parts are marked in red on the timeline and removed](docs/pauses.webp)
 
 ### Transitions you can see
 
 Text, zoom, blur, transitions, clips and sound each have their own row. Click the plus between two clips, choose one of
 34 effects from moving pictures, and drag its ends to make it longer or shorter.
 
-![The timeline with a named row for each kind of thing, and the Transition panel beside it](docs/transition-panel.webp)
+![A click on the plus between two clips adds a transition, and the Transition panel changes it to Slide, Cube and Film burn](docs/transition-panel.webp)
 
 ![Twenty transitions running side by side](docs/transitions.webp)
 
@@ -61,7 +61,7 @@ Text, zoom, blur, transitions, clips and sound each have their own row. Click th
 
 Your theme, zooms on your clicks, no long pauses and an even voice, in one step. One undo takes it back.
 
-![The Polish window changes the look of the whole video](docs/polish.webp)
+![Polish sets the look, the zooms and the cuts of the whole video, then two themes are tried](docs/polish.webp)
 
 ### Backgrounds and themes
 
@@ -78,7 +78,7 @@ Your theme, zooms on your clicks, no long pauses and an even voice, in one step.
 
 A theme sets the background, frame, camera, pointer, captions and sound with one click. There are twenty, and you can save and share your own.
 
-![The Themes panel](docs/themes.webp)
+![The Themes panel beside a recording with the Silk background](docs/themes.webp)
 
 ## Install
 
@@ -123,6 +123,8 @@ If the app or the computer goes down while recording, the take is under *Your vi
 - **Select a part of the timeline** by dragging over a clip. The tools above it then work on that part: cut it out, keep only it,
   slow it down or speed it up, zoom, blur, add text, highlight, mute, export. Right-click has the same list
 - **Polish** puts on your theme, zooms in on your clicks, cuts the pauses and evens out your voice in one step. One undo takes it back
+- **A row for each kind of thing:** text, zoom, blur, transitions, clips and sound, each with its own colour and a plus to add one more.
+  Drag the ends of a block to change how long it lasts
 - `Ctrl+K` finds any action by name, and `F1` lists all keys
 - Split, trim, reorder, copy and paste, freeze a frame, crop, adjust colours
 - Speed from slow motion to fast forward, also changing along the way (voices keep their pitch)
