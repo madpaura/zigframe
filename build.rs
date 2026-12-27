@@ -7,11 +7,14 @@ fn main() {
     println!("cargo:rerun-if-changed=native");
     println!("cargo:rerun-if-changed=packaging/zipreel.ico");
     println!("cargo:rerun-if-changed={}", deps.join("lib").display());
-    println!("cargo:rerun-if-changed={}", deps.join("lib/libzrspeech_avx2.a").display());
+    // PCs get a second copy of the speech engine for newer processors; every Apple chip can do the same.
+    let mac = os == "macos";
+    let speech = deps.join(if mac { "lib/libzrspeech_base.a" } else { "lib/libzrspeech_avx2.a" });
+    println!("cargo:rerun-if-changed={}", speech.display());
     if !deps.join("lib/libavcodec.a").exists() {
         panic!("media libraries missing: run scripts/build-deps.sh {os} first");
     }
-    if !deps.join("lib/libzrspeech_avx2.a").exists() || !root.join("deps/speech/model.bin").exists() {
+    if !speech.exists() || !root.join("deps/speech/model.bin").exists() {
         panic!("speech engine missing: run scripts/build-speech.sh {os} first");
     }
     let mut c = cc::Build::new();
@@ -24,10 +27,17 @@ fn main() {
     }
     c.compile("zrmedia");
     println!("cargo:rustc-link-search=native={}", deps.join("lib").display());
-    for l in ["avdevice", "avfilter", "avformat", "avcodec", "swresample", "swscale", "avutil", "x264", "x265", "SvtAv1Enc", "dav1d", "z"] {
+    for l in ["avdevice", "avfilter", "avformat", "avcodec", "swresample", "swscale", "avutil", "x264", "x265", "SvtAv1Enc", "dav1d"] {
         println!("cargo:rustc-link-lib=static={l}");
     }
-    if os == "linux" {
+    println!("cargo:rustc-link-lib={}z", if mac { "" } else { "static=" });
+    if mac {
+        println!("cargo:rustc-link-lib=static=zrspeech_base");
+        println!("cargo:rustc-link-lib=c++");
+        for f in ["Accelerate", "AVFoundation", "AppKit", "AudioToolbox", "CoreAudio", "CoreFoundation", "CoreGraphics", "CoreMedia", "CoreServices", "CoreVideo", "Foundation", "QuartzCore", "ScreenCaptureKit", "VideoToolbox"] {
+            println!("cargo:rustc-link-lib=framework={f}");
+        }
+    } else if os == "linux" {
         for l in ["va-drm", "va"] {
             println!("cargo:rustc-link-lib=static={l}");
         }

@@ -12,6 +12,8 @@ mod export;
 mod film;
 mod gpu;
 mod keys;
+#[cfg(target_os = "macos")]
+mod mac;
 mod media;
 mod mixer;
 mod mouse;
@@ -44,6 +46,8 @@ fn main() {
     }
     #[cfg(target_os = "linux")]
     bundled::load();
+    #[cfg(target_os = "macos")]
+    mac::start(args.first().is_some_and(|a| a == "--board" || a == "--notes"));
     let r = match args.first().map(|a| a.as_str()) {
         Some("--board") => board::run(&args[1..]),
         Some("--notes") => notes::run(),

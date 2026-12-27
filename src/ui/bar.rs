@@ -44,8 +44,8 @@ impl App {
     fn bar_spot(&self, size: Vec2) -> (Option<(i32, i32)>, bool) {
         let clean = capture::bar_hidden();
         let Some(area) = self.target_area() else { return (None, clean) };
-        let k = self.ctx.pixels_per_point();
-        let (w, h, gap) = ((size.x * k) as i32, (size.y * k) as i32, (10.0 * k) as i32);
+        let k = capture::desktop_scale(&self.ctx);
+        let (w, h, gap) = ((size.x * k) as i32, (size.y * k) as i32, (if cfg!(target_os = "macos") { 44.0 } else { 10.0 } * k) as i32); // below the Mac's menu bar
         let over = |x: i32, y: i32| { let i = Area { x, y, w, h }.intersect(area); i.w > 0 && i.h > 0 };
         let mons = &self.found.targets.monitors;
         let mid = (area.x + area.w / 2, area.y + area.h / 2);
@@ -84,7 +84,7 @@ impl App {
         let size = if self.bar.small { SMALL } else { FULL };
         self.ctx.send_viewport_cmd(VC::InnerSize(size));
         if let (Some((x, y)), false) = (self.bar_spot(size).0, self.bar.moved) {
-            let k = self.ctx.pixels_per_point();
+            let k = capture::desktop_scale(&self.ctx);
             self.ctx.send_viewport_cmd(VC::OuterPosition(pos2(x as f32 / k, y as f32 / k)));
         }
     }
@@ -127,7 +127,7 @@ impl App {
         let p = pal();
         let whole = ui.max_rect();
         if let Some(r) = ui.ctx().input(|i| i.viewport().inner_rect) {
-            let k = ui.ctx().pixels_per_point();
+            let k = capture::desktop_scale(ui.ctx());
             capture::set_bar_rect(Area { x: (r.left() * k) as i32, y: (r.top() * k) as i32, w: (r.width() * k) as i32, h: (r.height() * k) as i32 });
         }
         ui.painter().rect_filled(whole, 16.0, p.panel);
@@ -151,7 +151,8 @@ impl App {
                     icons::PAUSE => [-3.5, 3.5].iter().for_each(|x| { ui.painter().rect_filled(egui::Rect::from_center_size(c + vec2(*x, 0.0), vec2(4.0, 14.0)), 1.5, ink); }),
                     _ => { ui.painter().circle_filled(c, 7.0, ink); }
                 }
-                let name = tip.to_string();
+                let tip = keyed(tip);
+                let name = tip.clone();
                 resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
                 resp.on_hover_text(tip).clicked()
             };
