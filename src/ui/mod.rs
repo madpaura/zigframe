@@ -206,7 +206,7 @@ pub struct App {
     backs: Vec<PathBuf>,
     renaming: Option<(String, String)>,
     /// Name and picture of the projects on the record page.
-    cards: std::collections::HashMap<PathBuf, (String, PathBuf)>,
+    cards: std::collections::HashMap<PathBuf, Option<(String, PathBuf)>>,
     /// What waits for an answer about unsaved work.
     asking: Option<saving::Then>,
     /// Everything is saved or given up: the window may close.
