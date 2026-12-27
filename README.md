@@ -9,7 +9,15 @@ Runs on Windows and Linux laptops. One download, nothing else to install.
 
 <!-- Video 1: put the cursor on the empty line below and drop zipreel-tour.mp4 -->
 
+
+https://github.com/user-attachments/assets/eeb8d030-deac-43db-8e77-ce800b5723ad
+
+
 <!-- Video 2: put the cursor on the empty line below and drop zipreel-how-to.mp4 -->
+
+
+https://github.com/user-attachments/assets/61edcb59-68ba-445d-ad69-92e27cb1c90e
+
 
 ## What it does
 
