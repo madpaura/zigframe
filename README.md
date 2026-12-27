@@ -48,6 +48,15 @@ Long silences go in one step.
 
 ![Silent parts are marked in red and removed](docs/pauses.webp)
 
+### Transitions you can see
+
+Text, zoom, blur, transitions, clips and sound each have their own row. Click the plus between two clips, choose one of
+34 effects from moving pictures, and drag its ends to make it longer or shorter.
+
+![The timeline with a named row for each kind of thing, and the Transition panel beside it](docs/transition-panel.webp)
+
+![Twenty transitions running side by side](docs/transitions.webp)
+
 ### Polish in one click
 
 Your theme, zooms on your clicks, no long pauses and an even voice, in one step. One undo takes it back.
@@ -115,7 +124,8 @@ If the app or the computer goes down while recording, the take is under *Your vi
 - `Ctrl+K` finds any action by name, and `F1` lists all keys
 - Split, trim, reorder, copy and paste, freeze a frame, crop, adjust colours
 - Speed from slow motion to fast forward, also changing along the way (voices keep their pitch)
-- Transitions: dissolve, glide, slide, wipe, zoom, flash, with optional sounds
+- 34 transitions in their own row: soft, moving, zooming, shapes, in space and special ones such as glitch, page turn and
+  light leak, with length, direction and an optional whoosh
 - **Captions:** speech is turned into text on your own computer, word by word, in about a hundred languages, with an
   English translation if you want one. Cut the video by deleting words. Save the subtitles as SRT
 - **Remove pauses:** finds the silent parts and cuts them all at once
@@ -143,6 +153,7 @@ If the app or the computer goes down while recording, the take is under *Your vi
 | J, L | Five seconds back, forward |
 | ← →, with Shift | One frame, one second |
 | S | Split at the playhead |
+| X | Add a transition at the nearest cut |
 | Q, W | Trim before, after the playhead |
 | I, O | Start and end of the selected part |
 | T, Z, B | Add text, zoom, blur |

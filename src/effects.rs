@@ -1,5 +1,6 @@
 //! Whole-picture effects: transitions, colour correction, green screen, leaning pictures, device frames.
 use crate::canvas::Canvas;
+use crate::joins::Turn;
 use crate::media::{View, Yuv};
 use crate::paint;
 use crate::project::*;
@@ -41,54 +42,15 @@ pub fn average(v: &[Yuv]) -> Yuv {
     o
 }
 
-/// The picture between clip `a` and clip `b`, `k` of the way.
-pub fn join(how: Join, a: Yuv, b: Yuv, k: f64) -> Yuv {
-    let (w, h) = (a.w as f64, a.h as f64);
-    let e = k * k * (3.0 - 2.0 * k);
-    let all = RectF::new(0.0, 0.0, w, h);
+/// The picture between clip `a` and clip `b`.
+pub fn join(turn: &Turn, a: Yuv, b: Yuv) -> Yuv {
+    let k = turn.k;
     let mut a = a;
-    match how {
+    match turn.how {
         Join::Cut | Join::Glide => if k < 0.5 { a } else { b },
         Join::Dissolve => {
-            mix(&mut a, &b, e);
+            mix(&mut a, &b, k * k * (3.0 - 2.0 * k));
             a
-        }
-        Join::Slide => {
-            let by = ((w * e / 2.0) as usize) * 2;
-            let (aw, bv) = (a.w, [&b.y, &b.u, &b.v]);
-            for ((p, k), q) in planes(&mut a).into_iter().zip(bv) {
-                let (w, by) = (aw / k, by / k);
-                p.par_chunks_mut(w).zip(q.par_chunks(w)).for_each(|(p, q)| {
-                    p.copy_within(by.., 0);
-                    p[w - by..].copy_from_slice(&q[..by]);
-                });
-            }
-            a
-        }
-        Join::Wipe => {
-            let soft = w * 0.08;
-            let edge = e * (w + soft) - soft / 2.0;
-            let (aw, bv) = (a.w, [&b.y, &b.u, &b.v]);
-            for ((p, k), q) in planes(&mut a).into_iter().zip(bv) {
-                let w = aw / k;
-                let m: Vec<u16> = (0..w).map(|x| (((edge - (x * k) as f64) / soft + 0.5).clamp(0.0, 1.0) * 256.0) as u16).collect();
-                p.par_chunks_mut(w).zip(q.par_chunks(w)).for_each(|(p, q)| {
-                    p.iter_mut().zip(q).zip(&m).for_each(|((p, q), m)| *p = ((*p as u16 * (256 - m) + *q as u16 * m + 128) >> 8) as u8);
-                });
-            }
-            a
-        }
-        Join::Zoom => {
-            // Straight through the first picture into the second.
-            let near = |f: &Yuv, z: f64| {
-                let mut o = Yuv::new(f.w, f.h);
-                blit(&f.view(), RectF::new(w * (1.0 - 1.0 / z) / 2.0, h * (1.0 - 1.0 / z) / 2.0, w / z, h / z), &mut o, all, 0.0, false);
-                o
-            };
-            let mut x = near(&a, 1.0 + 1.2 * k * k);
-            let y = near(&b, 1.0 + 0.6 * (1.0 - k).powi(2));
-            mix(&mut x, &y, ((k - 0.25) * 2.0).clamp(0.0, 1.0));
-            x
         }
         Join::Flash => {
             let mut f = if k < 0.5 { a } else { b };
@@ -98,6 +60,7 @@ pub fn join(how: Join, a: Yuv, b: Yuv, k: f64) -> Yuv {
             }
             f
         }
+        _ => crate::joins::draw(turn, a, b),
     }
 }
 

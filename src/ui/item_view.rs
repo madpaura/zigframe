@@ -76,6 +76,7 @@ impl App {
     pub(super) fn item_panel(&mut self, ui: &mut Ui) {
         match self.doc.as_ref().map(|d| d.sel) {
             Some(Sel::Overlay(id)) => self.overlay_panel(ui, id),
+            Some(Sel::Join(id)) => self.join_panel(ui, id),
             Some(_) => self.clip_panel(ui),
             None => {}
         }
@@ -134,13 +135,9 @@ impl App {
         }
         if i > 0 {
             heading(ui, "Transition from the clip before");
-            choice_icons(ui, &mut c.join, &[(Join::Cut, icons::SCISSORS, "Cut"), (Join::Dissolve, icons::BLEND, "Dissolve"), (Join::Glide, icons::MOVE, "Glide"), (Join::Slide, icons::CHEVRONS_LEFT, "Slide")]);
-            choice_icons(ui, &mut c.join, &[(Join::Wipe, icons::BLINDS, "Wipe"), (Join::Zoom, icons::ZOOM_IN, "Zoom"), (Join::Flash, icons::ZAP, "Flash")]);
-            if c.join != Join::Cut {
-                slide(ui, "Length", &mut c.join_len, 0.1..=3.0, Unit::Seconds);
-            }
-            if c.join == Join::Glide {
-                note(ui, "The screen and the camera move from their old places to the new ones. Split a clip, then change the layout of the second part.");
+            let l = if c.join == Join::Cut { "None. Choose one".into() } else { format!("{}, {:.1} s", crate::joins::about(c.join).name, c.join_len) };
+            if wide_button(ui, icons::BLEND, &l).clicked() {
+                d.sel = Sel::Join(c.id);
             }
         }
         heading(ui, "Picture");

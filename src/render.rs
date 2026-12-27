@@ -1,6 +1,7 @@
 //! Draws one finished frame of the project. Preview and export share this code, so they always match.
 use crate::canvas::{Canvas, Shot};
 use crate::gpu::{self, Gpu, Keep, Planes};
+use crate::joins::Turn;
 use crate::media::{Decoder, View, Yuv};
 use crate::{effects, mouse, paint};
 use crate::project::*;
@@ -157,15 +158,15 @@ fn tilt_at(p: &Project, t: f64) -> (f64, f64) {
     })
 }
 
-/// The transition running at time t: (number of the clip that comes in, how far along).
-fn joining(p: &Project, t: f64) -> Option<(usize, f64)> {
+/// The transition running at time t: (number of the clip that comes in, how far along, its length).
+fn joining(p: &Project, t: f64) -> Option<(usize, f64, f64)> {
     let mut s = 0.0;
     for (i, c) in p.clips.iter().enumerate() {
         if i > 0 && c.join != Join::Cut {
             let d = c.join_len.min(p.clips[i - 1].len()).min(c.len()).max(1e-3);
             let k = (t - s) / d + 0.5;
             if (0.0..1.0).contains(&k) {
-                return Some((i, k));
+                return Some((i, k, d));
             }
         }
         s += c.len();
@@ -182,7 +183,7 @@ fn moving(p: &Project, a: f64, b: f64) -> bool {
     if (x.0 - y.0).abs() + (x.1 - y.1).abs() * x.0 + (x.2 - y.2).abs() * x.0 > 0.004 || tilt_at(p, a) != tilt_at(p, b) {
         return true;
     }
-    if joining(p, a).is_some_and(|(i, _)| matches!(p.clips[i].join, Join::Slide | Join::Zoom | Join::Glide)) {
+    if joining(p, a).is_some_and(|(i, ..)| p.clips[i].join == Join::Glide) {
         return true;
     }
     let Some((i, s)) = p.clip_at(a) else { return false };
@@ -528,16 +529,18 @@ impl Renderer {
         let (fw, fh) = (w as f64, h as f64);
         let zoom = zoom_at(p, t);
         let mut out = match (joining(p, t), p.clip_at(t).filter(|&(i, s)| t < s + p.clips[i].len())) {
-            (Some((i, k)), Some((now, _))) if p.clips[i].join == Join::Glide => {
+            (Some((i, k, _)), Some((now, _))) if p.clips[i].join == Join::Glide => {
                 // Before the cut the old clip is on its way out, after it the new one arrives.
                 let e = Ease::Gentle.at(k);
                 let (other, far) = if now == i { (i - 1, 1.0 - e) } else { (i, e) };
                 self.clip(p, now, t, zoom, Some((other, far)), w, h)
             }
-            (Some((i, k)), _) => {
+            (Some((i, k, len)), _) => {
                 let a = self.clip(p, i - 1, t, zoom, None, w, h);
                 let b = self.clip(p, i, t, zoom, None, w, h);
-                Canvas::join(p.clips[i].join, a, b, k)
+                let c = &p.clips[i];
+                let open = if p.look.motion_blur && self.sharp { 0.5 / p.fps.max(1) as f64 / len } else { 0.0 };
+                Canvas::join(&Turn { how: c.join, way: c.join_way, k, open }, a, b)
             }
             (_, Some((i, _))) => self.clip(p, i, t, zoom, None, w, h),
             _ => self.back.draw(&self.gpu, &p.look, t, w, h, Default::default()),

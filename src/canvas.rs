@@ -1,6 +1,7 @@
 //! What a frame is drawn on: main memory, or the graphics card. Both know the same steps.
 use crate::capture::Shape;
 use crate::gpu::{Gpu, Layer, Pending};
+use crate::joins::Turn;
 use crate::media::{View, Yuv};
 use crate::project::*;
 use crate::scale::{RectF, blit};
@@ -171,7 +172,7 @@ impl Canvas {
         let (from, to) = (back.all(), self.all());
         match (self, back) {
             (Canvas::Cpu(f), Canvas::Cpu(b)) => blit(&b.view(), from, f, to, 0.0, false),
-            (Canvas::Gpu(_, l), Canvas::Gpu(_, b)) => l.layer(b.clone(), from, to, 1.0, None),
+            (Canvas::Gpu(_, l), Canvas::Gpu(_, b)) => l.layer(b.clone(), from, to, 1.0),
             _ => {}
         }
     }
@@ -185,10 +186,10 @@ impl Canvas {
             (_, b) => b,
         }
     }
-    pub fn join(how: Join, a: Canvas, b: Canvas, k: f64) -> Canvas {
+    pub fn join(turn: &Turn, a: Canvas, b: Canvas) -> Canvas {
         match (a, b) {
-            (Canvas::Cpu(a), Canvas::Cpu(b)) => Canvas::Cpu(effects::join(how, a, b, k)),
-            (Canvas::Gpu(g, a), Canvas::Gpu(_, b)) => Canvas::Gpu(g, Layer::join(how, a, b, k)),
+            (Canvas::Cpu(a), Canvas::Cpu(b)) => Canvas::Cpu(effects::join(turn, a, b)),
+            (Canvas::Gpu(g, a), Canvas::Gpu(_, b)) => Canvas::Gpu(g, Layer::join(turn, a, b)),
             (a, _) => a,
         }
     }

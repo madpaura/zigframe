@@ -107,7 +107,7 @@ pub struct Tune {
     pub warmth: f64,
 }
 /// How a clip takes over from the one before it.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 pub enum Join {
     #[default]
     Cut,
@@ -118,6 +118,43 @@ pub enum Join {
     Flash,
     /// The screen and the camera move from their old places to the new ones.
     Glide,
+    // The rest is explained in joins.rs.
+    Black,
+    Blur,
+    Ink,
+    Leak,
+    Burn,
+    Cover,
+    Reveal,
+    Whip,
+    Drop,
+    Slices,
+    Pull,
+    Spin,
+    Pop,
+    Shrink,
+    Split,
+    Circle,
+    Diamond,
+    Clock,
+    Blinds,
+    Tiles,
+    Cube,
+    Flip,
+    Page,
+    Doors,
+    Pixels,
+    Glitch,
+    Ripple,
+    Swirl,
+}
+/// Where something moves.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Way {
+    Left,
+    Right,
+    Up,
+    Down,
 }
 /// Speed of a clip that shows a single frozen frame: slow enough to stand still, and the usual sums still work.
 pub const FROZEN: f64 = 1e-4;
@@ -179,11 +216,13 @@ pub struct Clip {
     pub ramp: f64,
     pub join: Join,
     pub join_len: f64,
+    /// None for the direction that suits the transition.
+    pub join_way: Option<Way>,
     pub tune: Tune,
 }
 impl Default for Clip {
     fn default() -> Self {
-        Clip { id: 0, media: 0, src_in: 0.0, src_out: 0.0, speed: 1.0, volume: 1.0, muted: false, layout: Layout::ScreenCam, fill: false, crop: [0.0; 4], cam_pos: (0.89, 0.81), cam_size: 0.3, cam_shape: Shape::Circle, cam: CamStyle::default(), cam_no: 0, fade_in: 0.0, fade_out: 0.0, ramp: 0.0, join: Join::Cut, join_len: 0.6, tune: Tune::default() }
+        Clip { id: 0, media: 0, src_in: 0.0, src_out: 0.0, speed: 1.0, volume: 1.0, muted: false, layout: Layout::ScreenCam, fill: false, crop: [0.0; 4], cam_pos: (0.89, 0.81), cam_size: 0.3, cam_shape: Shape::Circle, cam: CamStyle::default(), cam_no: 0, fade_in: 0.0, fade_out: 0.0, ramp: 0.0, join: Join::Cut, join_len: 0.6, join_way: None, tune: Tune::default() }
     }
 }
 impl Clip {

@@ -11,6 +11,7 @@ mod effects;
 mod export;
 mod film;
 mod gpu;
+mod joins;
 mod keys;
 mod media;
 mod mixer;

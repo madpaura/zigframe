@@ -50,6 +50,31 @@ const NAME: f32 = 17.0;
 const ROW: f32 = 25.0;
 const GAP: f32 = 4.0;
 const EDGE: f32 = 7.0;
+/// The names at the left, and the same with only pictures.
+const NAMES: f32 = 104.0;
+const NAMES_SMALL: f32 = 30.0;
+const JOIN: Color32 = Color32::from_rgb(208, 62, 122);
+
+/// The rows from top to bottom: name, picture, colour, what its plus does, what that says.
+#[derive(Clone, Copy, PartialEq)]
+enum Row {
+    Lane(usize),
+    Joins,
+    Clips,
+}
+const ROWS: [Row; 6] = [Row::Lane(0), Row::Lane(1), Row::Lane(2), Row::Joins, Row::Clips, Row::Lane(3)];
+impl Row {
+    fn about(self) -> (&'static str, &'static str, Color32, &'static str, &'static str) {
+        match self {
+            Row::Lane(0) => ("Text", icons::TYPE, lane_color(0), "text", "Text, pictures and shapes. Click to add a text"),
+            Row::Lane(1) => ("Zoom", icons::ZOOM_IN, lane_color(1), "zoom", "Add a zoom at the playhead"),
+            Row::Lane(2) => ("Blur", icons::EYE_OFF, lane_color(2), "blur", "Blur something from the playhead on"),
+            Row::Joins => ("Transitions", icons::BLEND, JOIN, "transition", "Add a transition at the nearest cut"),
+            Row::Clips => ("Clips", icons::FILM, Color32::from_rgb(70, 116, 190), "media", "Add video, pictures or music"),
+            Row::Lane(_) => ("Sound", icons::MUSIC, lane_color(3), "sound", "Music, sound effects and voice-over"),
+        }
+    }
+}
 
 /// Picture and name of something on the timeline.
 pub(super) fn face(k: &Kind) -> (&'static str, &'static str) {
@@ -74,28 +99,25 @@ fn lane_color(l: usize) -> Color32 {
     [Color32::from_rgb(196, 120, 36), Color32::from_rgb(120, 92, 214), Color32::from_rgb(96, 108, 130), Color32::from_rgb(38, 134, 104)][l]
 }
 
-/// Overlays packed into rows: (row, overlay index). Returns the row count too.
-fn rows(p: &Project, lanes: &[usize]) -> (Vec<(usize, usize)>, usize) {
-    let (mut out, mut base) = (vec![], 0);
-    for &l in lanes {
-        let mut ends: Vec<f64> = vec![];
-        let mut v: Vec<usize> = (0..p.overlays.len()).filter(|&i| p.overlays[i].lane() == l).collect();
-        v.sort_by(|&a, &b| p.overlays[a].start.total_cmp(&p.overlays[b].start));
-        for i in v {
-            let o = &p.overlays[i];
-            let r = match ends.iter().position(|&e| e <= o.start + 1e-6) {
-                Some(r) => r,
-                None => {
-                    ends.push(0.0);
-                    ends.len() - 1
-                }
-            };
-            ends[r] = o.end();
-            out.push((base + r, i));
-        }
-        base += ends.len();
+/// Overlays of one kind packed into lines: (line, overlay index). Returns the number of lines too, at least one.
+fn lines(p: &Project, lane: usize) -> (Vec<(usize, usize)>, usize) {
+    let mut out = vec![];
+    let mut ends: Vec<f64> = vec![];
+    let mut v: Vec<usize> = (0..p.overlays.len()).filter(|&i| p.overlays[i].lane() == lane).collect();
+    v.sort_by(|&a, &b| p.overlays[a].start.total_cmp(&p.overlays[b].start));
+    for i in v {
+        let o = &p.overlays[i];
+        let r = match ends.iter().position(|&e| e <= o.start + 1e-6) {
+            Some(r) => r,
+            None => {
+                ends.push(0.0);
+                ends.len() - 1
+            }
+        };
+        ends[r] = o.end();
+        out.push((r, i));
     }
-    (out, base)
+    (out, ends.len().max(1))
 }
 
 /// Draws it and handles the pointer. Returns what was chosen from a menu.
@@ -109,6 +131,9 @@ pub(super) fn show(ui: &mut Ui, d: &mut Doc) -> Option<&'static str> {
     if area.width() < 50.0 || area.height() < 60.0 {
         return None;
     }
+    // The names stay where they are while the rest scrolls.
+    let whole = area;
+    let area = Rect::from_min_max(pos2(area.left() + if area.width() > 640.0 { NAMES } else { NAMES_SMALL }, area.top()), area.max);
     let len = d.p.main_len();
     d.region = d.region.map(|[a, b]| [a.clamp(0.0, len), b.clamp(0.0, len)]).filter(|r| r[1] - r[0] > MIN_LEN);
     let v = &mut d.tl;
@@ -144,14 +169,42 @@ pub(super) fn show(ui: &mut Ui, d: &mut Doc) -> Option<&'static str> {
     let t_at = |px: f32| left + ((px - area.left()) / scale) as f64;
     let p = ui.painter_at(area);
 
-    // ---- rows: titles, zooms and blurs above the video, sound below
-    let (over, n_over) = rows(&d.p, &[0, 1, 2]);
-    let (under, n_under) = rows(&d.p, &[3]);
-    let avail = area.height() - RULER - MAIN - GAP * 2.0;
-    let row_h = ROW.min(avail / (n_over + n_under).max(1) as f32).max(13.0);
+    // ---- one row for each kind; the clips give up some of their height first when there is little room
+    let lanes = [0, 1, 2, 3].map(|l| lines(&d.p, l));
+    let n = (1 + lanes.iter().map(|l| l.1).sum::<usize>()) as f32;
+    let avail = area.height() - RULER - GAP * 6.0;
+    let main_h = (avail - n * 20.0).clamp(54.0, MAIN);
+    let row_h = ((avail - main_h) / n).clamp(12.0, ROW);
     let top = area.top() + RULER + GAP;
-    let main = Rect::from_min_size(pos2(area.left(), top + n_over as f32 * row_h), vec2(area.width(), MAIN));
-    p.rect_filled(main, 6.0, colors.deep);
+    let mut y = top;
+    let places = ROWS.map(|r| {
+        let h = match r { Row::Lane(l) => lanes[l].1 as f32 * row_h, Row::Joins => row_h, Row::Clips => main_h };
+        y += h + GAP;
+        Rect::from_min_size(pos2(area.left(), y - h - GAP), vec2(area.width(), h))
+    });
+    let place = |r: Row| places[ROWS.iter().position(|x| *x == r).unwrap()];
+    let (main, cuts, low) = (place(Row::Clips), place(Row::Joins), y - GAP);
+    for (row, r) in ROWS.into_iter().zip(places) {
+        let (name, pic, color, id, tip) = row.about();
+        p.rect_filled(r, 5.0, if row == Row::Clips { colors.deep } else { colors.deep.gamma_multiply(0.55) });
+        let q = Rect::from_min_max(pos2(whole.left(), r.top()), pos2(area.left() - 5.0, r.bottom()));
+        let hit = ui.interact(q, ui.scope_id().with(("tl-row", name)), Sense::click()).on_hover_text(tip).on_hover_cursor(CursorIcon::PointingHand);
+        let lit = hit.hovered();
+        let q0 = ui.painter_at(whole);
+        q0.rect_filled(q, 5.0, if lit { colors.hover } else { colors.raised });
+        q0.rect_filled(Rect::from_min_size(q.min, vec2(3.0, q.height())), 1.5, color);
+        let c = Rect::from_min_size(q.min, vec2(q.width(), q.height().min(row_h)));
+        let c = if row == Row::Clips { q } else { c };
+        let ink = if colors.light { color.lerp_to_gamma(Color32::BLACK, 0.15) } else { color.lerp_to_gamma(Color32::WHITE, 0.35) };
+        q0.text(pos2(c.left() + 14.5, c.center().y), Align2::CENTER_CENTER, if lit && q.width() < 40.0 { icons::PLUS } else { pic }, icon_font(12.0), ink);
+        if q.width() > 40.0 {
+            q0.text(pos2(c.left() + 26.0, c.center().y), Align2::LEFT_CENTER, name, FontId::proportional(11.0), colors.text);
+            q0.text(pos2(c.right() - 9.0, c.center().y), Align2::CENTER_CENTER, icons::PLUS, icon_font(10.0), if lit { colors.text } else { colors.dim.gamma_multiply(0.6) });
+        }
+        if hit.clicked() {
+            act = Some(id);
+        }
+    }
 
     // ---- pointer on empty space: a click goes there, a drag selects a stretch
     let bg = ui.interact(area, ui.scope_id().with("tl-bg"), Sense::click_and_drag());
@@ -199,6 +252,7 @@ pub(super) fn show(ui: &mut Ui, d: &mut Doc) -> Option<&'static str> {
 
     // ---- items
     let mut items: Vec<(Sel, Rect, f64, f64)> = vec![];
+    let mut begin_join = None;
     let mut s = 0.0;
     for c in &d.p.clips {
         let e = s + c.len();
@@ -207,18 +261,50 @@ pub(super) fn show(ui: &mut Ui, d: &mut Doc) -> Option<&'static str> {
         }
         s = e;
     }
-    for (list, y0) in [(&over, top), (&under, main.bottom() + GAP)] {
+    for (l, (list, _)) in lanes.iter().enumerate() {
+        let y0 = place(Row::Lane(l)).top();
         for &(r, i) in list {
             let o = &d.p.overlays[i];
             let y = y0 + r as f32 * row_h;
-            items.push((Sel::Overlay(o.id), Rect::from_min_max(pos2(x(o.start), y), pos2(x(o.end()).max(x(o.start) + 4.0), y + row_h - 3.0)), o.start, o.end()));
+            items.push((Sel::Overlay(o.id), Rect::from_min_max(pos2(x(o.start), y), pos2(x(o.end()).max(x(o.start) + 4.0), y + row_h - 2.0)), o.start, o.end()));
         }
+    }
+
+    // Transitions lie over the cut they belong to. A plain cut offers a place for one.
+    let mut free = f32::MIN;
+    for (i, (s, c)) in d.p.starts().enumerate().skip(1).collect::<Vec<_>>() {
+        if c.join != Join::Cut {
+            let [a, b] = join_view::span(&d.p, i);
+            let w = (x(b) - x(a)).max(22.0);
+            let r = Rect::from_center_size(pos2(x(s), cuts.center().y), vec2(w, cuts.height() - 2.0));
+            free = r.right();
+            if r.right() >= area.left() && r.left() <= area.right() {
+                items.push((Sel::Join(c.id), r, a, b));
+            }
+        } else if x(s) - 8.0 > free && (area.left()..area.right()).contains(&x(s)) {
+            let r = Rect::from_center_size(pos2(x(s), cuts.center().y), vec2(16.0, cuts.height().min(18.0) - 2.0));
+            free = r.right();
+            let hit = ui.interact(r, ui.scope_id().with(("tl-cut", c.id)), Sense::click()).on_hover_text("Add a transition here").on_hover_cursor(CursorIcon::PointingHand);
+            let on = hit.hovered() || d.sel == Sel::Join(c.id);
+            p.rect_filled(r, 5.0, if on { JOIN } else { JOIN.gamma_multiply(0.22) });
+            p.text(r.center(), Align2::CENTER_CENTER, icons::PLUS, icon_font(10.0), if on { Color32::WHITE } else { colors.text });
+            if hit.clicked() {
+                (d.region, d.pauses) = (None, None);
+                begin_join = Some((c.id, s));
+            }
+        }
+    }
+    if let Some((id, s)) = begin_join {
+        d.sel = Sel::Join(id);
+        d.player.play(false);
+        d.player.seek(s);
+        act = Some("transition");
     }
 
     // The edges of the selected stretch win over the clips below them.
     let edge_of = |q: Pos2, d: &Doc| d.region.and_then(|[a, b]| if (q.x - x(a)).abs() < 6.0 && q.x < x(a) + 4.0 { Some(b) } else if (q.x - x(b)).abs() < 6.0 && q.x > x(b) - 4.0 { Some(a) } else { None });
     let mut begin: Option<(Sel, Part, f64)> = None;
-    for (sel, r, _, _) in &items {
+    for (sel, r, from, to) in &items {
         let vis = r.intersect(area);
         if vis.width() <= 0.0 {
             continue;
@@ -233,11 +319,16 @@ pub(super) fn show(ui: &mut Ui, d: &mut Doc) -> Option<&'static str> {
                 let o = d.p.overlays.iter().find(|o| o.id == *id).unwrap();
                 paint_overlay(&p, &d.p, o, *r, vis, selected);
             }
+            Sel::Join(id) => {
+                let i = d.p.clips.iter().position(|c| c.id == *id).unwrap();
+                paint_join(&p, &d.p, i, *r, selected, main, [x(*from), x(*to)], x);
+            }
             Sel::None => {}
         }
         let hit = ui.interact(vis, ui.scope_id().with(("tl", format!("{sel:?}"))), Sense::click_and_drag());
         let edge = EDGE.min(r.width() / 4.0);
         let clip = matches!(sel, Sel::Clip(_));
+        let join = matches!(sel, Sel::Join(_));
         let title = |q: Pos2| q.y < r.top() + NAME;
         let part_at = |q: Pos2| if q.x < r.left() + edge { Part::Head } else if q.x > r.right() - edge { Part::Tail } else { Part::Body };
         if let Some(q) = hit.hover_pos() {
@@ -250,10 +341,11 @@ pub(super) fn show(ui: &mut Ui, d: &mut Doc) -> Option<&'static str> {
         if hit.clicked() {
             (d.sel, d.region, d.pauses) = (*sel, None, None);
             if let Some(q) = hit.interact_pointer_pos() {
-                if clip && title(q) {
+                if (clip && title(q)) || join {
                     d.side = Side::Item;
                 }
-                d.player.seek(t_at(q.x).clamp(0.0, len));
+                // A transition is shown half way.
+                d.player.seek(if join { (from + to) / 2.0 } else { t_at(q.x) }.clamp(0.0, len));
             }
         }
         if hit.double_clicked() && clip {
@@ -314,6 +406,12 @@ pub(super) fn show(ui: &mut Ui, d: &mut Doc) -> Option<&'static str> {
                     it(ui, "export-part", icons::DOWNLOAD, "Export only this", "");
                     return;
                 }
+            }
+            if join {
+                it(ui, "join-play", icons::PLAY, "Play it", "");
+                it(ui, "join-all", icons::COPY_PLUS, "Use it on every cut", "");
+                it(ui, "delete", icons::TRASH_2, "Remove", "Del");
+                return;
             }
             it(ui, "copy", icons::COPY, "Copy", "Ctrl+C");
             it(ui, "duplicate", icons::COPY_PLUS, "Duplicate", "Ctrl+D");
@@ -446,7 +544,15 @@ pub(super) fn show(ui: &mut Ui, d: &mut Doc) -> Option<&'static str> {
                     ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
                 }
             }
-            Sel::None => {}
+            // Both ends move, because a transition lies evenly over its cut.
+            Sel::Join(id) if g.part != Part::Body => {
+                let i = g.origin.clips.iter().position(|c| c.id == id).unwrap();
+                let [a, b] = join_view::span(&g.origin, i);
+                let most = g.origin.clips[i - 1].len().min(g.origin.clips[i].len()).min(3.0);
+                let add = if g.part == Part::Tail { by } else { -by } * 2.0;
+                d.p.clips[i].join_len = (((b - a + add) * 20.0).round() / 20.0).clamp(0.1, most.max(0.1));
+            }
+            Sel::Join(_) | Sel::None => {}
         }
     }
     if !down {
@@ -461,7 +567,6 @@ pub(super) fn show(ui: &mut Ui, d: &mut Doc) -> Option<&'static str> {
 
     // ---- on top: the selected stretch, pauses, chapters, playhead
     if let Some([a, b]) = d.region {
-        let low = main.bottom() + GAP + n_under as f32 * row_h;
         let q = Rect::from_min_max(pos2(x(a), ruler.top()), pos2(x(b), low));
         p.rect_filled(q, 3.0, colors.accent.gamma_multiply(0.24));
         for at in [q.left(), q.right()] {
@@ -485,7 +590,6 @@ pub(super) fn show(ui: &mut Ui, d: &mut Doc) -> Option<&'static str> {
     }
     if let Some([a, b]) = part {
         let dark = Color32::from_rgba_unmultiplied(12, 13, 16, 150);
-        let low = main.bottom() + GAP + n_under as f32 * row_h;
         for (from, to) in [(area.left(), x(a)), (x(b), x(len))] {
             if to > from {
                 p.rect_filled(Rect::from_min_max(pos2(from, top), pos2(to, low)), 0.0, dark);
@@ -577,6 +681,42 @@ fn paint_clip(p: &egui::Painter, proj: &Project, i: usize, r: Rect, vis: Rect, s
     }
     if selected {
         p.rect_stroke(body, CornerRadius::same(6), Stroke::new(2.0, pal().accent), StrokeKind::Inside);
+    }
+}
+
+/// A transition in its own row, and its reach on the clips below.
+#[allow(clippy::too_many_arguments)]
+fn paint_join(p: &egui::Painter, proj: &Project, i: usize, r: Rect, selected: bool, main: Rect, [a, b]: [f32; 2], x: impl Fn(f64) -> f32) {
+    let c = &proj.clips[i];
+    // The old clip runs out while the new one comes in.
+    let zone = Rect::from_min_max(pos2(a, main.top() + NAME), pos2(b, main.bottom()));
+    p.rect_filled(zone, 0.0, JOIN.gamma_multiply(if selected { 0.42 } else { 0.26 }));
+    let line = Stroke::new(1.5, Color32::WHITE.gamma_multiply(0.75));
+    p.line_segment([zone.left_top(), zone.right_bottom()], line);
+    p.line_segment([zone.left_bottom(), zone.right_top()], line);
+    for at in [a, b] {
+        p.vline(at, r.bottom()..=main.bottom(), Stroke::new(1.0, JOIN));
+    }
+    p.rect_filled(r, 5.0, if selected { JOIN } else { JOIN.lerp_to_gamma(colors_of_track(), 0.18) });
+    let name = crate::joins::about(c.join).name;
+    let words = p.layout_no_wrap(name.into(), FontId::proportional(11.0), Color32::PLACEHOLDER);
+    let need = 24.0 + words.size().x + 6.0;
+    let mid = r.center().y;
+    if r.width() >= need {
+        p.text(pos2(r.left() + 13.0, mid), Align2::CENTER_CENTER, icons::BLEND, icon_font(12.0), Color32::WHITE);
+        p.galley(pos2(r.left() + 23.0, mid - words.size().y / 2.0), words, Color32::WHITE);
+    } else if r.width() >= need - 16.0 {
+        p.galley(r.center() - words.size() / 2.0, words, Color32::WHITE);
+    } else {
+        p.text(r.center(), Align2::CENTER_CENTER, icons::BLEND, icon_font(12.0), Color32::WHITE);
+        // The name goes beside it where nothing else is in the way.
+        let next = proj.starts().nth(i + 1).map_or(f32::MAX, |(s, n)| x(s) - if n.join == Join::Cut { 8.0 } else { (n.join_len / 2.0) as f32 * (x(1.0) - x(0.0)) }.max(11.0));
+        if r.right() + words.size().x + 8.0 < next {
+            p.galley(pos2(r.right() + 5.0, mid - words.size().y / 2.0), words, pal().text);
+        }
+    }
+    if selected {
+        p.rect_stroke(r, 5.0, Stroke::new(2.0, pal().text), StrokeKind::Inside);
     }
 }
 
