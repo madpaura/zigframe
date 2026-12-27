@@ -23,7 +23,7 @@ pub struct Style {
 }
 
 /// Styles that come with the app.
-pub const READY: [&str; 12] = ["Clean", "Release notes", "Tutorial", "Product demo", "Keynote", "Aurora", "Sunset", "Studio", "Terminal", "Paper", "Bold", "Shorts"];
+pub const READY: [&str; 20] = ["Clean", "Release notes", "Tutorial", "Product demo", "Keynote", "Aurora", "Sunset", "Studio", "Terminal", "Paper", "Bold", "Shorts", "Launch", "Silk", "Code class", "Night drive", "Playful", "Calm sea", "Soft launch", "Deep violet"];
 
 pub fn dir() -> Option<PathBuf> {
     Some(dirs::config_dir()?.join("zipreel").join("styles"))
@@ -139,6 +139,10 @@ fn ready(name: &str) -> Option<Style> {
         l.kind = Back::Glow;
         l.glow = GLOWS.iter().find(|g| g.0 == n).unwrap().1;
     };
+    let scene = |l: &mut Look, n: &str| {
+        let s = crate::scenes::SCENES.iter().find(|s| s.0 == n).unwrap();
+        (l.kind, l.scene, l.scene_colors) = (Back::Scene, s.1, s.2);
+    };
     let brand = |accent, font: &str| Some(Brand { accent, text: [255; 3], font: font.into() });
     match name {
         "Clean" => {
@@ -211,6 +215,66 @@ fn ready(name: &str) -> Option<Style> {
             s.brand = Some(Brand { accent: [190, 84, 40], text: [52, 40, 32], font: "Playfair Display".into() });
             s.captions.look.plate = [250, 243, 232];
             (c.cam.border, c.cam.shadow) = (0.03, 0.35);
+        }
+        "Launch" => {
+            stage(l, 0.085, 0.018, 0.9);
+            scene(l, "Horizon blue");
+            l.motion_blur = true;
+            s.brand = brand([120, 190, 255], "Inter");
+            (s.pointer.size, s.pointer.smooth, s.pointer.click, s.pointer.hide_idle) = (1.8, 0.8, Click::Ripple, true);
+            c.layout = Layout::Screen;
+        }
+        "Soft launch" => {
+            stage(l, 0.085, 0.022, 0.45);
+            scene(l, "Soft lilac");
+            (l.drift, l.motion_blur) = (true, true);
+            s.brand = Some(Brand { accent: [124, 58, 237], text: [28, 22, 48], font: "Poppins".into() });
+            s.captions.look.plate = [255, 255, 255];
+            (s.pointer.size, s.pointer.smooth, s.pointer.click, s.pointer.hide_idle) = (1.8, 0.8, Click::Ripple, true);
+            (c.cam_shape, c.cam_size, c.cam.round, c.cam.shadow) = (Shape::Rounded, 0.26, 0.2, 0.35);
+        }
+        "Deep violet" => {
+            stage(l, 0.08, 0.02, 0.9);
+            scene(l, "Deep violet");
+            (l.drift, l.motion_blur) = (true, true);
+            s.brand = brand([176, 120, 255], "Inter");
+            (s.pointer.size, s.pointer.smooth) = (1.8, 0.8);
+            (c.cam_shape, c.cam_size, c.cam.border, c.cam.border_color) = (Shape::Circle, 0.3, 0.015, [176, 120, 255]);
+        }
+        "Silk" => {
+            stage(l, 0.075, 0.025, 0.8);
+            scene(l, "Silk violet");
+            (l.drift, l.motion_blur) = (true, true);
+            s.brand = brand([255, 130, 190], "Poppins");
+            (s.pointer.size, s.pointer.smooth) = (1.8, 0.8);
+            (c.cam_shape, c.cam_size, c.cam.round, c.cam.shadow) = (Shape::Rounded, 0.28, 0.2, 0.6);
+        }
+        "Code class" => {
+            stage(l, 0.065, 0.012, 0.8);
+            scene(l, "Grid night");
+            l.frame = Frame::Window;
+            s.brand = brand([0, 190, 255], "JetBrains Mono");
+            (s.pointer.size, s.pointer.highlight, s.pointer.smooth) = (1.8, Highlight::Glow, 0.6);
+            (c.cam_shape, c.cam_size, c.cam.border, c.cam.border_color) = (Shape::Rounded, 0.24, 0.015, [0, 190, 255]);
+        }
+        "Night drive" => {
+            stage(l, 0.075, 0.015, 0.8);
+            scene(l, "Night drive");
+            s.brand = brand([255, 70, 170], "Anton");
+            (c.cam.border, c.cam.border_color, c.cam.shadow) = (0.025, [40, 220, 255], 0.6);
+        }
+        "Playful" => {
+            stage(l, 0.075, 0.035, 0.45);
+            scene(l, "Shapes");
+            s.brand = brand([255, 92, 88], "Poppins");
+            (s.pointer.size, s.pointer.click) = (2.2, Click::Ripple);
+            (c.cam_shape, c.cam_size, c.cam.border, c.cam.border_color) = (Shape::Circle, 0.32, 0.035, [40, 120, 240]);
+        }
+        "Calm sea" => {
+            stage(l, 0.07, 0.025, 0.6);
+            scene(l, "Waves ocean");
+            s.brand = brand([20, 110, 200], "Inter");
+            (c.cam_shape, c.cam_size, c.cam.round, c.cam.shadow) = (Shape::Rounded, 0.26, 0.2, 0.5);
         }
         "Bold" => {
             stage(l, 0.045, 0.035, 0.0);

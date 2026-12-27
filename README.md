@@ -55,12 +55,13 @@ If the app or the computer goes down while recording, the take is under *Your vi
 - Camera as a circle, rounded or square, side by side, or full screen: any size and place, five
   formats, outline, shadow, mirror, zoom
 - **Remove what is behind you**, or blur it, without a green screen. Green screens work too
-- Backgrounds: glow, gradient, one colour, your own pictures, moving, or the blurred screen, with space, corners and shadow
+- Backgrounds: 39 drawn scenes in any colours, some of which can move, or a glow, a gradient, one colour, your own
+  pictures or the blurred screen, with space, corners and shadow
   to your taste; a window, browser, laptop or phone frame around the screen
 - Record your voice over the finished video
 - Sound: background noise and echo removal, bass, middle and treble, even loudness, click and transition sounds,
   music that gets quieter while you talk
-- **Themes:** twelve ready-made ones, and any look you make can be saved as your own. A theme holds the background, frame, camera,
+- **Themes:** twenty ready-made ones, and any look you make can be saved as your own. A theme holds the background, frame, camera,
   pointer, captions, text colours and sound, and optionally your intro texts and pictures. Rename, copy, delete, or
   save one as a file to share, and choose the one every new recording starts with
 - Chapters, copied in the form YouTube reads

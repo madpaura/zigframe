@@ -493,6 +493,32 @@ pub enum Back {
     Moving,
     /// Four colours that flow into each other.
     Glow,
+    /// One of the drawn pictures in `scenes`.
+    Scene,
+}
+/// What a drawn background shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+pub enum Scene {
+    #[default]
+    Halo,
+    Orbits,
+    Silk,
+    Liquid,
+    Lights,
+    Beams,
+    Bokeh,
+    Horizon,
+    Waves,
+    Dots,
+    Grid,
+    Drive,
+    Night,
+    Contours,
+    Grain,
+    Crystal,
+    Rings,
+    Shapes,
+    Comic,
 }
 /// A device or window drawn around the screen.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Default)]
@@ -527,10 +553,15 @@ pub struct Look {
     pub glow: [[u8; 3]; 4],
     /// Direction of the colours in `Back::Color`, in degrees.
     pub angle: f64,
+    pub scene: Scene,
+    /// The colours of `Back::Scene`, the ground first.
+    pub scene_colors: [[u8; 3]; 4],
+    /// Lets a soft scene move slowly.
+    pub drift: bool,
 }
 impl Default for Look {
     fn default() -> Self {
-        Look { kind: Back::Preset, colors: [[40, 44, 60], [90, 70, 140]], picture: None, blur: 0.0, shadow: 0.0, backdrop: 0, padding: 0.0, radius: 0.0, frame: Frame::None, frame_light: false, address: String::new(), motion_blur: false, glow: GLOWS[0].1, angle: 45.0 }
+        Look { kind: Back::Preset, colors: [[40, 44, 60], [90, 70, 140]], picture: None, blur: 0.0, shadow: 0.0, backdrop: 0, padding: 0.0, radius: 0.0, frame: Frame::None, frame_light: false, address: String::new(), motion_blur: false, glow: GLOWS[0].1, angle: 45.0, scene: Scene::Halo, scene_colors: crate::scenes::SCENES[0].2, drift: false }
     }
 }
 /// Diagonal gradients, from top left to bottom right.

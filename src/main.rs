@@ -23,6 +23,7 @@ mod project;
 mod record;
 mod render;
 mod scale;
+mod scenes;
 mod settings;
 mod sounds;
 mod speech;

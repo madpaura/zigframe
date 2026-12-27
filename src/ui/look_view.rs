@@ -54,12 +54,27 @@ fn paint_back(ctx: &Context, p: &egui::Painter, r: Rect, l: &Look, round: f32) {
         }
         Back::Color | Back::Moving => blend(p, r, l.colors[0], l.colors[1], round),
         Back::Glow => blend4(p, r, l.glow, round),
+        Back::Scene => cover(p, r, &scene_picture(ctx, l.scene, l.scene_colors), round),
         Back::Picture => match l.picture.as_ref().and_then(|f| crate::film::poster(ctx, f)) {
             Some(t) => cover(p, r, &t, round),
             None => drop(p.rect_filled(r, round, pal().hover)),
         },
         Back::Screen => blend4(p, r, [[60, 72, 92], [92, 104, 120], [44, 52, 70], [120, 124, 130]], round),
     }
+}
+/// A scene drawn small. Kept, because the panel shows many of them.
+fn scene_picture(ctx: &Context, s: Scene, c: [Rgb; 4]) -> egui::TextureHandle {
+    type Made = std::collections::HashMap<(Scene, [Rgb; 4]), egui::TextureHandle>;
+    static MADE: std::sync::LazyLock<std::sync::Mutex<Made>> = std::sync::LazyLock::new(Default::default);
+    let mut made = MADE.lock().unwrap();
+    // Trying out colours makes many that nobody asks for again.
+    if made.len() > 120 {
+        made.clear();
+    }
+    made.entry((s, c)).or_insert_with(|| {
+        let px = crate::scenes::draw(s, c, 0.0, 256, 144);
+        ctx.load_texture("scene", egui::ColorImage::from_rgba_unmultiplied([256, 144], &px), egui::TextureOptions::LINEAR)
+    }).clone()
 }
 /// A picture that fills the box, cut off where it does not fit.
 pub(super) fn cover(p: &egui::Painter, r: Rect, t: &egui::TextureHandle, round: f32) {
@@ -140,6 +155,7 @@ fn paint_theme(ctx: &Context, p: &egui::Painter, r: Rect, s: &Style) {
 /// The groups of backgrounds, as the user thinks of them.
 #[derive(Clone, Copy, PartialEq)]
 enum Group {
+    Scene,
     Glow,
     Gradient,
     Plain,
@@ -150,6 +166,7 @@ enum Group {
 fn group(l: &Look) -> Group {
     match l.kind {
         Back::Glow => Group::Glow,
+        Back::Scene => Group::Scene,
         Back::Moving => Group::Moving,
         Back::Picture => Group::Picture,
         Back::Screen => Group::Screen,
@@ -161,15 +178,15 @@ fn group(l: &Look) -> Group {
 }
 const PLAIN: [Rgb; 12] = [[0, 0, 0], [245, 245, 247], [30, 41, 59], [17, 94, 89], [30, 58, 138], [91, 33, 182], [190, 24, 93], [185, 28, 28], [234, 88, 12], [255, 214, 0], [22, 163, 74], [148, 163, 184]];
 
-/// Tiles of equal size, four in a row.
-fn grid<T>(ui: &mut Ui, all: impl IntoIterator<Item = T>, h: f32, mut one: impl FnMut(&mut Ui, egui::Vec2, T)) {
-    let w = (ui.available_width() - 24.0) / 4.0;
+/// Tiles of equal size, so many in a row.
+fn grid<T>(ui: &mut Ui, across: usize, all: impl IntoIterator<Item = T>, h: f32, mut one: impl FnMut(&mut Ui, egui::Vec2, T)) {
+    let w = (ui.available_width() - 8.0 * (across - 1) as f32) / across as f32;
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
         let mut all = all.into_iter().peekable();
         while all.peek().is_some() {
             ui.horizontal(|ui| {
-                for x in all.by_ref().take(4) {
+                for x in all.by_ref().take(across) {
                     one(ui, vec2(w, h), x);
                 }
             });
@@ -196,10 +213,11 @@ impl App {
         let was = l.clone();
         let old = group(l);
         let mut g = old;
-        choice_icons(ui, &mut g, &[(Group::Glow, icons::SPARKLES, "Glow"), (Group::Gradient, icons::BLEND, "Gradient"), (Group::Plain, icons::DROPLET, "Colour")]);
+        choice_icons(ui, &mut g, &[(Group::Scene, icons::SHAPES, "Scenes"), (Group::Glow, icons::SPARKLES, "Glow"), (Group::Gradient, icons::BLEND, "Gradient"), (Group::Plain, icons::DROPLET, "Colour")]);
         choice_icons(ui, &mut g, &[(Group::Picture, icons::IMAGE, "Picture"), (Group::Moving, icons::WAVES, "Moving"), (Group::Screen, icons::DROPLETS, "Blurred screen")]);
         if g != old {
             match g {
+                Group::Scene => l.kind = Back::Scene,
                 Group::Glow => l.kind = Back::Glow,
                 Group::Gradient => (l.kind, l.colors) = (Back::Color, [BACKDROPS[6].1, BACKDROPS[6].2]),
                 Group::Plain => (l.kind, l.colors) = (Back::Color, [[30, 41, 59]; 2]),
@@ -220,8 +238,26 @@ impl App {
             l.picture = l.picture.take().filter(|f| f.exists()).or(self.backs.first().cloned());
         }
         match g {
+            Group::Scene => {
+                ui.horizontal(|ui| {
+                    side_label(ui, "Its colours");
+                    ui.spacing_mut().interact_size = vec2(32.0, 24.0);
+                    for c in &mut l.scene_colors {
+                        ui.color_edit_button_srgb(c);
+                    }
+                });
+                if l.scene.moves() {
+                    toggle(ui, &mut l.drift, "Let it move slowly");
+                }
+                grid(ui, 3, crate::scenes::SCENES, 46.0, |ui, size, (n, s, c)| {
+                    let on = (l.scene, l.scene_colors) == (s, c);
+                    if tile(ui, size, on, n, |p, r| cover(p, r, &scene_picture(&ctx, s, c), 7.0)).clicked() {
+                        (l.scene, l.scene_colors) = (s, c);
+                    }
+                });
+            }
             Group::Glow => {
-                grid(ui, GLOWS, 42.0, |ui, size, (n, c)| {
+                grid(ui, 4, GLOWS, 42.0, |ui, size, (n, c)| {
                     if tile(ui, size, l.glow == c, n, |p, r| blend4(p, r, c, 7.0)).clicked() {
                         l.glow = c;
                     }
@@ -236,7 +272,7 @@ impl App {
             }
             Group::Gradient | Group::Moving => {
                 let now = if l.kind == Back::Preset { let b = BACKDROPS[l.backdrop.min(15)]; [b.1, b.2] } else { l.colors };
-                grid(ui, BACKDROPS.into_iter().filter(|b| b.1 != b.2), 34.0, |ui, size, (n, a, b)| {
+                grid(ui, 4, BACKDROPS.into_iter().filter(|b| b.1 != b.2), 34.0, |ui, size, (n, a, b)| {
                     if tile(ui, size, now == [a, b], n, |p, r| blend(p, r, a, b, 7.0)).clicked() {
                         l.colors = [a, b];
                         if g == Group::Gradient {
@@ -264,7 +300,7 @@ impl App {
             Group::Plain => {
                 let mut now = if l.kind == Back::Preset { BACKDROPS[l.backdrop.min(15)].1 } else { l.colors[0] };
                 let mut hit = false;
-                grid(ui, PLAIN, 28.0, |ui, size, c| {
+                grid(ui, 4, PLAIN, 28.0, |ui, size, c| {
                     if tile(ui, size, now == c, "", |p, r| { p.rect_filled(r, 7.0, rgb(c)); }).clicked() {
                         (now, hit) = (c, true);
                     }
@@ -285,7 +321,7 @@ impl App {
                     note(ui, "A photo, your channel art or a wallpaper. It stays here for all your videos.");
                 }
                 let tiles = std::iter::once(None).filter(|_| !self.backs.is_empty()).chain(self.backs.iter().map(Some));
-                grid(ui, tiles, 42.0, |ui, size, f| match f {
+                grid(ui, 4, tiles, 42.0, |ui, size, f| match f {
                     None => {
                         let paint = |p: &egui::Painter, r: Rect| {
                             p.rect_filled(r, 7.0, pal().raised);
@@ -325,7 +361,7 @@ impl App {
             }
         }
         // Choosing a background shows it, also when there was no room for it yet.
-        if l.padding == 0.0 && (l.kind != was.kind || l.glow != was.glow || l.colors != was.colors || l.picture != was.picture) {
+        if l.padding == 0.0 && (l.kind != was.kind || l.glow != was.glow || l.scene != was.scene || l.scene_colors != was.scene_colors ||  l.colors != was.colors || l.picture != was.picture) {
             (l.padding, l.radius, l.shadow) = (0.06, 0.02, 0.6);
         }
         heading(ui, "Corners and space");

@@ -748,7 +748,24 @@ impl Backdrop {
             }
             return c;
         }
-        let key = format!("{:?}{}{:?}{:?}{}{:?}{}|{w}x{h}", l.kind, l.backdrop, l.colors, l.picture, l.blur, l.glow, l.angle);
+        if l.kind == Back::Scene && l.drift && l.scene.moves() {
+            // These are soft: a small picture for every frame is enough.
+            let k = (216.0 / w.min(h) as f64).min(1.0);
+            let (sw, sh) = ((w as f64 * k).round() as usize & !1, (h as f64 * k).round() as usize & !1);
+            let mut s = Yuv::default();
+            s.load_bgra(&crate::scenes::draw(l.scene, l.scene_colors, t, sw, sh), sw * 4, sw, sh, true);
+            let (from, to) = (RectF::new(0.0, 0.0, sw as f64, sh as f64), RectF::new(0.0, 0.0, w as f64, h as f64));
+            let mut c = Canvas::new(gpu, w, h);
+            match &mut c {
+                Canvas::Cpu(f) => blit(&s.view(), from, f, to, 0.0, false),
+                Canvas::Gpu(g, d) => d.picture(&g.planes(&s.view()), from, to, 0.0, false, &Tune::default(), &Keep::All, false),
+            }
+            if shadow {
+                c.shadow(r, rad, size, 0.6);
+            }
+            return c;
+        }
+        let key = format!("{:?}{}{:?}{:?}{}{:?}{}{:?}{:?}|{w}x{h}", l.kind, l.backdrop, l.colors, l.picture, l.blur, l.glow, l.angle, l.scene, l.scene_colors);
         if self.base.as_ref().is_none_or(|b| b.0 != key) {
             let pic = l.picture.as_ref().filter(|_| l.kind == Back::Picture).and_then(|f| picture(f, l.blur, w, h, &mut self.photo));
             let (a, b) = match l.kind {
@@ -757,7 +774,16 @@ impl Backdrop {
                 _ => ([24; 3], [24; 3]),
             };
             let turn = if l.kind == Back::Color { l.angle } else { 45.0 };
-            self.base = Some((key.clone(), pic.unwrap_or_else(|| if matches!(l.kind, Back::Glow | Back::Picture) { glow(l.glow, w, h) } else { gradient(a, b, turn, w, h) }), None));
+            let made = pic.unwrap_or_else(|| match l.kind {
+                Back::Glow | Back::Picture => glow(l.glow, w, h),
+                Back::Scene => {
+                    let mut f = Yuv::default();
+                    f.load_bgra(&crate::scenes::draw(l.scene, l.scene_colors, 0.0, w, h), w * 4, w, h, true);
+                    f
+                }
+                _ => gradient(a, b, turn, w, h),
+            });
+            self.base = Some((key.clone(), made, None));
             self.shaded = None;
         }
         let base = self.base.as_mut().unwrap();
