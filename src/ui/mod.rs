@@ -272,8 +272,10 @@ pub fn run(open: Option<PathBuf>) -> Res<()> {
     } else if let Some(i) = icon {
         vp = vp.with_icon(egui::IconData { width: i.width(), height: i.height(), rgba: i.into_raw() });
     }
-    let o = eframe::NativeOptions { viewport: vp, renderer: eframe::Renderer::Glow, ..Default::default() };
-    eframe::run_native("Zigframe", o, Box::new(move |cc| Ok(Box::new(App::new(cc, open))))).map_err(|e| format!("cannot open a window: {e}"))
+    crate::window::open("Zigframe", vp, || {
+        let open = open.clone();
+        Box::new(move |cc| Ok(Box::new(App::new(cc, open))))
+    })
 }
 
 const COUNT: Duration = Duration::from_secs(3);

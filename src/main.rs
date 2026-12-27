@@ -36,6 +36,7 @@ mod text;
 mod track;
 mod ui;
 mod wave;
+mod window;
 mod cli;
 
 fn main() {
