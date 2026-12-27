@@ -5,8 +5,8 @@ use block2::RcBlock;
 use dispatch2::{DispatchQueue, DispatchRetained};
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::{NSObjectProtocol, ProtocolObject};
-use objc2::{AnyThread, DefinedClass, define_class, msg_send};
-use objc2_app_kit::NSCursor;
+use objc2::{AnyThread, ClassType, DefinedClass, MainThreadMarker, define_class, msg_send};
+use objc2_app_kit::{NSApplication, NSCursor, NSImage};
 use objc2_av_foundation::*;
 use objc2_core_audio_types::{AudioBuffer, AudioBufferList};
 use objc2_core_foundation::{CFRetained, CGPoint, CGRect, CGSize};
@@ -402,16 +402,29 @@ pub fn computer_sound(feed: Box<dyn FnMut(&[f32]) + Send>, stop: &AtomicBool) ->
 
 fn pointer_reader(a: Area) -> PointerReader {
     // macOS gives no names, so the pointers are told apart by the size of their picture and the place of the tip.
-    let look = |c: &NSCursor| { let (s, h) = (c.image().size(), c.hotSpot()); [s.width, s.height, h.x, h.y].map(|v| (v * 4.0).round() as i32) };
-    let known = autoreleasepool(|_| [(look(&NSCursor::IBeamCursor()), Shape::Text), (look(&NSCursor::pointingHandCursor()), Shape::Hand)]);
+    // Outside an app with a window, macOS has no pointers to show and answers with nothing at all.
+    fn look(c: Option<Retained<NSCursor>>) -> Option<[i32; 4]> {
+        let c = c?;
+        let i: Option<Retained<NSImage>> = unsafe { msg_send![&*c, image] };
+        let (s, h) = (i?.size(), c.hotSpot());
+        Some([s.width, s.height, h.x, h.y].map(|v| (v * 4.0).round() as i32))
+    }
+    if let Some(m) = MainThreadMarker::new() {
+        NSApplication::sharedApplication(m);
+    }
+    let mut known = vec![];
     let (mut n, mut shape) = (0u32, Shape::Arrow);
     Box::new(move || {
         autoreleasepool(|_| {
             // Its shape costs more to ask for than its place.
             if n % 6 == 0 {
+                if known.is_empty() {
+                    let (text, hand) = unsafe { (msg_send![NSCursor::class(), IBeamCursor], msg_send![NSCursor::class(), pointingHandCursor]) };
+                    known.extend([(look(text), Shape::Text), (look(hand), Shape::Hand)].into_iter().filter_map(|(l, s)| Some((l?, s))));
+                }
                 #[allow(deprecated)]
-                let now = NSCursor::currentSystemCursor();
-                shape = now.and_then(|c| { let l = look(&c); known.iter().find(|k| k.0 == l).map(|k| k.1) }).unwrap_or(Shape::Arrow);
+                let now = look(NSCursor::currentSystemCursor());
+                shape = now.and_then(|l| known.iter().find(|k| k.0 == l).map(|k| k.1)).unwrap_or(Shape::Arrow);
             }
             n = n.wrapping_add(1);
             let at = CGEvent::location(Some(&*CGEvent::new(None)?));

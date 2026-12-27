@@ -27,8 +27,13 @@ static void set_err(char *err, int len, const char *what, int code) {
 // The last thing FFmpeg complained about on this thread. Its error codes alone say little about a capture that ended.
 static _Thread_local char said[256];
 static void listen(void *ctx, int level, const char *fmt, va_list ap) {
-    if (level <= AV_LOG_FATAL) { av_log_default_callback(ctx, level, fmt, ap); return; }
-    if (level > AV_LOG_ERROR) return;
+    if (level <= av_log_get_level()) {
+        va_list shown;
+        va_copy(shown, ap);
+        av_log_default_callback(ctx, level, fmt, shown);
+        va_end(shown);
+    }
+    if (level <= AV_LOG_FATAL || level > AV_LOG_ERROR) return;
     int prefix = 1;
     av_log_format_line2(ctx, level, fmt, ap, said, sizeof said, &prefix);
     said[strcspn(said, "\r\n")] = 0;
@@ -39,7 +44,8 @@ void zr_why(int code, char *out, int len) {
 }
 
 void zr_init(void) {
-    av_log_set_level(AV_LOG_FATAL);
+    // The default printer leaves out what is above this level.
+    av_log_set_level(getenv("ZR_TRACE") ? AV_LOG_VERBOSE : AV_LOG_FATAL);
     av_log_set_callback(listen);
     avdevice_register_all();
     // The AV1 encoder prints its settings unless told not to.
@@ -432,7 +438,8 @@ ZrEnc *zr_enc_open(const char *path, const ZrEncOpts *o, char *err, int errlen) 
         if (o->realtime) av_dict_set(&opt, "prio_speed", "1", 0);
         // Quality runs from 1 to 100 here, and more is better.
         if (cap <= 0) { e->v->flags |= AV_CODEC_FLAG_QSCALE; e->v->global_quality = av_clip(110 - 2 * crf, 30, 90) * FF_QP2LAMBDA; }
-        if (o->realtime) e->v->max_b_frames = 0;
+        // With frames out of order, H.264 failed on GitHub's Mac. HEVC did not.
+        if (o->realtime || !hevc) e->v->max_b_frames = 0;
     } else if (vaapi) {
         what = "GPU encoder not available";
         if ((r = av_hwdevice_ctx_create(&e->hwdev, AV_HWDEVICE_TYPE_VAAPI, o->device, NULL, 0)) < 0) goto fail;

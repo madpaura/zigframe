@@ -23,5 +23,10 @@ codesign --verify --strict "$APP"
 ln -s /Applications "$D/Applications"
 OUT=dist/Zigframe-$V-macos-apple-silicon.dmg
 rm -f "$OUT"
-hdiutil create -quiet -volname Zigframe -srcfolder "$D" -format ULFO -ov "$OUT"
+# Other programs on the Mac, such as the virus check, can hold the new disk for a moment, and then this fails.
+for wait in 5 15 30 0; do
+  hdiutil create -volname Zigframe -srcfolder "$D" -format ULFO -ov "$OUT" && break
+  [ $wait != 0 ] || { echo "could not make the disk image"; exit 1; }
+  echo "trying again in $wait s"; sleep $wait
+done
 ls -la dist
