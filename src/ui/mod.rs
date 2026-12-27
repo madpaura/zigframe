@@ -227,7 +227,7 @@ pub struct App {
     window: Option<usize>,
 }
 
-/// Ctrl+Alt+R and Ctrl+Alt+P work from any app (Windows and X11). `zipreel toggle` covers Wayland.
+/// Ctrl+Alt+R and Ctrl+Alt+P work from any app (Windows, macOS and X11). `zipreel toggle` covers Wayland.
 fn remote_control(ctx: &Context) -> ((Receiver<Remote>, std::sync::mpsc::Sender<Remote>), Option<global_hotkey::GlobalHotKeyManager>, bool) {
     use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState, hotkey::*};
     let (tx, rx) = channel();
@@ -265,7 +265,10 @@ fn remote_control(ctx: &Context) -> ((Receiver<Remote>, std::sync::mpsc::Sender<
 pub fn run(open: Option<PathBuf>) -> Res<()> {
     let icon = image::load_from_memory(include_bytes!("../../assets/icon.png")).map(|i| i.to_rgba8()).ok();
     let mut vp = egui::ViewportBuilder::default().with_title("Zipreel").with_app_id("zipreel").with_inner_size([1280.0, 800.0]).with_min_inner_size([900.0, 560.0]).with_transparent(true);
-    if let Some(i) = icon {
+    if cfg!(target_os = "macos") {
+        // An empty one leaves the icon of the app bundle in the Dock.
+        vp = vp.with_icon(egui::IconData::default());
+    } else if let Some(i) = icon {
         vp = vp.with_icon(egui::IconData { width: i.width(), height: i.height(), rgba: i.into_raw() });
     }
     let o = eframe::NativeOptions { viewport: vp, renderer: eframe::Renderer::Glow, ..Default::default() };
@@ -294,6 +297,8 @@ impl App {
     fn new(cc: &eframe::CreationContext, open: Option<PathBuf>) -> App {
         let ctx = cc.egui_ctx.clone();
         theme::apply(&ctx);
+        #[cfg(target_os = "macos")]
+        crate::mac::wake(&ctx);
         let gpu: Arc<Mutex<Option<Vec<Codec>>>> = Default::default();
         let (g2, c2) = (gpu.clone(), ctx.clone());
         std::thread::spawn(move || {
@@ -382,6 +387,16 @@ impl App {
         a
     }
 
+    /// Files dropped on the window, or opened from the desktop.
+    fn take_files(&mut self, l: Vec<PathBuf>) {
+        match &l[..] {
+            [] => {}
+            [f] if f.extension().is_some_and(|e| e == "zipreel") => self.leave(saving::Then::Open(f.clone())),
+            [f] if f.extension().is_some_and(|e| e == crate::styles::PARCEL) => self.take_theme(f),
+            [f] if f.join("recording.json").exists() => self.leave(saving::Then::Folder(f.clone())),
+            _ => self.import(l),
+        }
+    }
     fn say(&mut self, s: impl Into<String>) {
         self.toast = Some((s.into(), false, Instant::now()));
     }
@@ -502,7 +517,11 @@ impl App {
     fn helper(&mut self, args: &[&str]) {
         self.helpers.retain_mut(|c| matches!(c.try_wait(), Ok(None)));
         match std::env::current_exe().and_then(|e| std::process::Command::new(e).args(args).spawn()) {
-            Ok(c) => self.helpers.push(c),
+            Ok(c) => {
+                #[cfg(target_os = "macos")]
+                capture::helper_opened();
+                self.helpers.push(c)
+            }
             Err(e) => self.fail(format!("cannot open the window: {e}")),
         }
     }
@@ -517,6 +536,8 @@ impl App {
         let (slot, area) = (a.drawing.0.clone(), a.area.unwrap_or_default());
         std::thread::spawn(move || {
             if let Ok(c) = crate::board::open(&f, area, whole) {
+                #[cfg(target_os = "macos")]
+                capture::helper_opened();
                 *slot.lock().unwrap() = Some(c);
             }
         });
@@ -1049,7 +1070,7 @@ impl App {
                 ui.add_space(6.0);
                 ui.add(egui::TextEdit::singleline(&mut d.p.name).desired_width(200.0).align(egui::Align2::LEFT_CENTER).min_size(egui::vec2(0.0, 28.0)).frame(egui::Frame::NONE)).on_hover_text("Name of the project. Click to change it");
                 if d.unsaved() {
-                    if button(ui, icons::SAVE, "Save").on_hover_text("Not saved yet (Ctrl+S)").clicked() {
+                    if button(ui, icons::SAVE, "Save").on_hover_text(keyed("Not saved yet (Ctrl+S)")).clicked() {
                         act = "save";
                     }
                 } else {
@@ -1067,7 +1088,7 @@ impl App {
                 ui.add_space(4.0);
                 let editing = self.page == Page::Edit && self.doc.as_ref().is_some_and(|d| !d.p.clips.is_empty());
                 if editing {
-                    if primary_icon(ui, icons::DOWNLOAD, "Export").on_hover_text("Ctrl+E").clicked() {
+                    if primary_icon(ui, icons::DOWNLOAD, "Export").on_hover_text(keyed("Ctrl+E")).clicked() {
                         act = "export";
                     }
                     if button(ui, icons::WAND_SPARKLES, "Polish").on_hover_text("Theme, zooms, pauses and sound in one go").clicked() {
@@ -1136,15 +1157,10 @@ impl eframe::App for App {
             return;
         }
         self.shortcuts();
+        #[cfg(target_os = "macos")]
+        self.take_files(crate::mac::opened());
         let drop: Vec<PathBuf> = ui.ctx().input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
-        if !drop.is_empty() {
-            match &drop[..] {
-                [f] if f.extension().is_some_and(|e| e == "zipreel") => self.leave(saving::Then::Open(f.clone())),
-                [f] if f.extension().is_some_and(|e| e == crate::styles::PARCEL) => self.take_theme(f),
-                [f] if f.join("recording.json").exists() => self.leave(saving::Then::Folder(f.clone())),
-                _ => self.import(drop),
-            }
-        }
+        self.take_files(drop);
         egui::Panel::top("top").exact_size(48.0).frame(egui::Frame::new().fill(pal().panel).inner_margin(egui::Margin::symmetric(8, 0))).show(ui, |ui| self.top_bar(ui));
         match self.page {
             Page::Record => self.record_page(ui),
@@ -1176,6 +1192,8 @@ use crate::settings::Source;
 pub fn show_in_folder(p: &Path) {
     #[cfg(windows)]
     let _ = std::process::Command::new("explorer").arg(format!("/select,{}", p.display())).spawn();
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    let _ = std::process::Command::new("open").arg("-R").arg(p).spawn();
+    #[cfg(target_os = "linux")]
     let _ = std::process::Command::new("xdg-open").arg(p.parent().unwrap_or(p)).spawn();
 }

@@ -164,7 +164,8 @@ pub fn icon(name: &str, size: f32) -> RichText {
 }
 /// Its name for screen readers, and a tip with the same words.
 fn named(r: Response, tip: &str) -> Response {
-    let t = tip.to_string();
+    let tip = keyed(tip);
+    let t = tip.clone();
     r.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, true, &t));
     if tip.is_empty() { r } else { r.on_hover_text(tip) }
 }
@@ -206,11 +207,15 @@ pub fn wide_button(ui: &mut Ui, i: &str, s: &str) -> Response {
     let w = ui.available_width();
     ui.add(egui::Button::new((icon(i, 14.0), s)).min_size(vec2(w, 30.0)))
 }
+/// Shortcuts as this computer writes them: a Mac has Cmd and Option.
+pub fn keyed(s: &str) -> String {
+    if cfg!(target_os = "macos") { s.replace("Ctrl+Alt+", "Control+Option+").replace("Ctrl+", "Cmd+") } else { s.into() }
+}
 pub fn menu_item(ui: &mut Ui, i: &str, s: &str, key: &str) -> Response {
     let p = pal();
     let mut b = egui::Button::new((icon(i, 14.0).color(p.dim), s)).fill(Color32::TRANSPARENT).min_size(vec2(190.0, 28.0));
     if !key.is_empty() {
-        b = b.shortcut_text(RichText::new(key).small().color(p.dim));
+        b = b.shortcut_text(RichText::new(keyed(key)).small().color(p.dim));
     }
     ui.add(b)
 }

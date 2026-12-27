@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# Installs the app from the disk image on a real Mac and uses it. What needs a permission that a hosted machine
+# cannot give is only reported.
+set -uo pipefail
+cd "$(dirname "$0")/.."
+mkdir -p out; bad=0
+M=$(mktemp -d)
+hdiutil attach -quiet -nobrowse -mountpoint "$M" dist/Zipreel-*-macos-apple-silicon.dmg || exit 1
+rm -rf out/Zipreel.app; cp -R "$M/Zipreel.app" out/; hdiutil detach -quiet "$M"
+Z=$PWD/out/Zipreel.app/Contents/MacOS/zipreel
+# Only what every Mac has may be needed to start.
+if otool -L "$Z" | tail -n +2 | grep -vE '^\s+(/usr/lib/|/System/Library/)'; then echo "needs something that is not part of macOS"; bad=1; fi
+
+run() { # must|may name seconds arguments...
+  local how=$1 name=$2 most=$3; shift 3
+  "$Z" "$@" > "out/$name.txt" 2>&1 & local p=$! t=0
+  while kill -0 $p 2>/dev/null && [ $t -lt "$most" ]; do sleep 1; t=$((t + 1)); done
+  kill $p 2>/dev/null && echo "stopped after $most s" >> "out/$name.txt"
+  wait $p; local r=$?
+  echo "== $name (exit $r, $how work)"; cat "out/$name.txt"
+  [ $r = 0 ] || [ "$how" = may ] || bad=1
+  return $r
+}
+run must devices 90 devices
+say -o out/voice.aiff "This is Zipreel on a Mac. It wrote these words down by itself."
+afconvert -f WAVE -d LEI16@48000 out/voice.aiff out/voice.wav
+cp assets/icons/512.png out/picture.png
+run must new 60 new out/p.zipreel out/picture.png out/voice.wav
+for f in h264 hevc; do
+  run must "export-$f" 180 export out/p.zipreel "out/$f.mp4" --height 1080 --format $f
+  run must "export-$f-cpu" 180 export out/p.zipreel "out/$f-cpu.mp4" --height 1080 --format $f --cpu
+done
+run must still 60 still out/p.zipreel 1 out/still.png
+run must listen 180 listen out/voice.wav --lang en
+grep -qi words out/listen.txt || { echo "the words are wrong"; bad=1; }
+if run may record 60 record --seconds 5 --fps 60 --keys --out out/take; then
+  run must take 60 new out/take.zipreel out/take
+  run must take-export 120 export out/take.zipreel out/take.mp4
+fi
+run may record-sound 60 record --seconds 3 --system --out out/take-sound
+
+# The window, opened the way the Finder does it.
+open -a "$PWD/out/Zipreel.app" "$PWD/out/p.zipreel"; sleep 12
+pgrep -fl Zipreel.app || { echo "the app is not running"; bad=1; }
+screencapture -x out/window.png || true
+pkill -f Zipreel.app/Contents/MacOS || true
+ls ~/Library/Logs/DiagnosticReports 2>/dev/null | grep -i zipreel && { cat ~/Library/Logs/DiagnosticReports/zipreel* | head -c 20000; bad=1; }
+exit $bad

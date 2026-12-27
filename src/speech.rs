@@ -14,6 +14,7 @@ type ProgressFn = unsafe extern "C" fn(*mut c_void, c_int) -> c_int;
 type Engine = unsafe extern "C" fn(*const u8, usize, *const f32, c_int, *const c_char, c_int, *const c_char, c_int, *mut c_void, TokenFn, ProgressFn, *mut u8) -> c_int;
 unsafe extern "C" {
     fn zr_speech_base(model: *const u8, size: usize, pcm: *const f32, n: c_int, lang: *const c_char, translate: c_int, prompt: *const c_char, threads: c_int, ud: *mut c_void, token: TokenFn, progress: ProgressFn, lang_out: *mut u8) -> c_int;
+    #[cfg(target_arch = "x86_64")]
     fn zr_speech_avx2(model: *const u8, size: usize, pcm: *const f32, n: c_int, lang: *const c_char, translate: c_int, prompt: *const c_char, threads: c_int, ud: *mut c_void, token: TokenFn, progress: ProgressFn, lang_out: *mut u8) -> c_int;
 }
 
@@ -151,6 +152,8 @@ pub fn listen(ask: &Ask, stop: &AtomicBool, progress: &dyn Fn(f64)) -> Res<Trans
     let model: &[u8] = own.as_deref().unwrap_or(MODEL);
     #[cfg(target_arch = "x86_64")]
     let engine: Engine = if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") && is_x86_feature_detected!("f16c") && is_x86_feature_detected!("bmi2") { zr_speech_avx2 } else { zr_speech_base };
+    #[cfg(not(target_arch = "x86_64"))]
+    let engine: Engine = zr_speech_base;
     let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(8);
     let lang = CString::new(ask.lang).map_err(|e| e.to_string())?;
     // An example with hesitations keeps the model from tidying them away.

@@ -75,7 +75,7 @@ impl App {
                     if self.set.join { self.begin() } else { self.leave(saving::Then::Record) }
                 }
                 let hint = if self.keys_ok { "Ctrl+Alt+R starts and stops from any app" } else { "" };
-                ui.vertical_centered(|ui| ui.label(RichText::new(hint).small().color(p.dim)));
+                ui.vertical_centered(|ui| ui.label(RichText::new(keyed(hint)).small().color(p.dim)));
             });
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 egui::Frame::new().inner_margin(egui::Margin { left: 16, right: 16, top: 12, bottom: 8 }).show(ui, |ui| self.record_options(ui));
@@ -106,6 +106,14 @@ impl App {
             ui.label(RichText::new("Your desktop asks which screen or window to share when you start.").color(pal().dim));
             toggle(ui, &mut self.set.remember_share, "Remember my choice");
         } else {
+            #[cfg(target_os = "macos")]
+            if !capture::allowed() {
+                note(ui, "macOS has to let Zipreel see the screen first. Switch Zipreel on under Screen & System Audio Recording, then open Zipreel again.");
+                if wide_button(ui, icons::SETTINGS, "Open System Settings").clicked() {
+                    capture::open_screen_settings();
+                }
+                ui.add_space(6.0);
+            }
             choice_icons(ui, &mut self.set.source, &[(Source::Screen, icons::MONITOR, "Screen"), (Source::Window, icons::APP_WINDOW, "Window"), (Source::Area, icons::SQUARE_DASHED_MOUSE_POINTER, "Area")]);
             match self.set.source {
                 Source::Screen => {
@@ -211,7 +219,7 @@ impl App {
         choice(ui, &mut self.set.fps, &[(30, "30 fps"), (60, "60 fps")]);
         toggle(ui, &mut self.set.cursor, "Show the mouse pointer");
         if !picker {
-            toggle(ui, &mut self.set.keys, "Show the shortcuts I press").on_hover_text("Ctrl+C, F5, Enter and the like appear in the video. What you type is never written down.");
+            toggle(ui, &mut self.set.keys, "Show the shortcuts I press").on_hover_text(keyed("Ctrl+C, F5, Enter and the like appear in the video. What you type is never written down."));
             toggle(ui, &mut self.set.countdown, "3 second countdown");
         }
         item_view::fold(ui, "Timer", self.set.start_at.is_some() || self.set.stop_after.is_some(), |ui| {
@@ -244,7 +252,7 @@ impl App {
             }
         });
         ui.add_space(6.0);
-        if wide_button(ui, icons::STICKY_NOTE, "Open my notes").on_hover_text(if cfg!(windows) { "A window for your script. It does not show up in the recording." } else { "A window for your script. Linux cannot hide it from recordings, so keep it on another screen or outside the area." }).clicked() {
+        if wide_button(ui, icons::STICKY_NOTE, "Open my notes").on_hover_text(if cfg!(any(windows, target_os = "macos")) { "A window for your script. It does not show up in the recording." } else { "A window for your script. Linux cannot hide it from recordings, so keep it on another screen or outside the area." }).clicked() {
             self.helper(&["--notes"]);
         }
         if !capture::bar_hidden() && self.set.bar {
@@ -304,6 +312,8 @@ impl App {
         let view = match self.set.source {
             Source::Screen => mon,
             Source::Window => self.window.and_then(|i| t.windows.get(i)).map(|w| w.area).or(mon),
+            // macOS captures one display at a time.
+            Source::Area if cfg!(target_os = "macos") => mon,
             Source::Area => Some(t.bounds()),
         };
         let mut pic = r;

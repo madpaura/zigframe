@@ -5,6 +5,10 @@ use crate::media::Res;
 mod linux;
 #[cfg(target_os = "linux")]
 pub use linux::*;
+#[cfg(target_os = "macos")]
+mod mac;
+#[cfg(target_os = "macos")]
+pub use mac::*;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
@@ -29,7 +33,7 @@ impl Area {
 pub struct Monitor {
     pub name: String,
     pub area: Area,
-    /// GPU duplication output (Windows).
+    /// GPU duplication output (Windows) or display number (macOS).
     pub output: Option<i32>,
 }
 #[derive(Clone, Debug, PartialEq)]
@@ -53,6 +57,11 @@ impl Targets {
             Area { x, y, w: (a.x + a.w).max(b.x + b.w) - x, h: (a.y + a.h).max(b.y + b.h) - y }
         })
     }
+}
+
+/// egui points to the unit of `Area`: pixels, except on macOS, where the desktop itself is measured in points.
+pub fn desktop_scale(ctx: &egui::Context) -> f32 {
+    if cfg!(target_os = "macos") { ctx.zoom_factor() } else { ctx.pixels_per_point() }
 }
 
 /// The bar with the recording controls, in desktop pixels, while it is on the screen.
