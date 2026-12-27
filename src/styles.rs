@@ -433,7 +433,8 @@ mod tests {
         // So can one from before the app got its present name.
         let old = dir.join("old.zipreeltheme");
         std::fs::write(&old, std::fs::read_to_string(&f).unwrap().replace("zigframe_theme", "zipreel_theme")).unwrap();
-        assert!(is_parcel(&old) && unpack(&dir, &old).is_ok());
+        assert!(is_parcel(&old));
+        delete(&dir, &unpack(&dir, &old).unwrap());
         // A file that points outside itself is refused.
         let evil = std::fs::read_to_string(&f).unwrap().replace("\"1.png\"", "\"../../x.png\"");
         std::fs::write(&f, evil).unwrap();
