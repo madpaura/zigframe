@@ -13,6 +13,7 @@ mod film;
 mod gpu;
 mod joins;
 mod keys;
+mod log;
 #[cfg(target_os = "macos")]
 mod mac;
 mod media;
@@ -36,6 +37,7 @@ mod text;
 mod track;
 mod ui;
 mod wave;
+mod window;
 mod cli;
 
 fn main() {

@@ -37,12 +37,13 @@ pub fn run() -> Res<()> {
     if cfg!(target_os = "macos") {
         vp = vp.with_icon(egui::IconData::default());
     }
-    let o = eframe::NativeOptions { viewport: vp, renderer: eframe::Renderer::Glow, ..Default::default() };
-    eframe::run_native("Zigframe notes", o, Box::new(move |cc| {
-        theme::apply(&cc.egui_ctx);
-        Ok(Box::new(View { saved: n.clone(), n, changed: Instant::now(), roll: false, at: 0.0, hidden: false }))
-    }))
-    .map_err(|e| e.to_string())
+    crate::window::open("Zigframe notes", vp, || {
+        let n = n.clone();
+        Box::new(move |cc| {
+            theme::apply(&cc.egui_ctx);
+            Ok(Box::new(View { saved: n.clone(), n, changed: Instant::now(), roll: false, at: 0.0, hidden: false }))
+        })
+    })
 }
 impl View {
     fn save(&mut self) {

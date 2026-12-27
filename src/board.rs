@@ -58,12 +58,15 @@ pub fn run(args: &[String]) -> Res<()> {
     if aw > 0 {
         vp = vp.with_inner_size([aw as f32, ah as f32]);
     }
-    let o = eframe::NativeOptions { viewport: vp.with_fullscreen(whole != 0 && aw <= 0), renderer: eframe::Renderer::Glow, ..Default::default() };
-    let b = Board { area: Area { x, y, w: aw, h: ah }, placed: aw <= 0, whole: whole != 0, raw: Some(img), tex: None, lines: vec![], tool: Tool::Pen, color: 0, drawing: false };
-    eframe::run_native("Zigframe drawing", o, Box::new(move |cc| {
-        crate::ui::theme::apply(&cc.egui_ctx);
-        Ok(Box::new(b))
-    })).map_err(|e| e.to_string())
+    let vp = vp.with_fullscreen(whole != 0 && aw <= 0);
+    let board = || Board { area: Area { x, y, w: aw, h: ah }, placed: aw <= 0, whole: whole != 0, raw: Some(img.clone()), tex: None, lines: vec![], tool: Tool::Pen, color: 0, drawing: false };
+    crate::window::open("Zigframe drawing", vp, || {
+        let b = board();
+        Box::new(move |cc| {
+            crate::ui::theme::apply(&cc.egui_ctx);
+            Ok(Box::new(b))
+        })
+    })
 }
 
 impl eframe::App for Board {

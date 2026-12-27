@@ -69,6 +69,7 @@ impl App {
                 ui.add_space(6.0);
                 ui.separator();
                 self.card_view(ui);
+                self.problems(ui);
                 ui.separator();
                 heading(ui, "Recording bar");
                 toggle(ui, &mut self.set.bar, "Show the bar on the screen while recording");
@@ -136,5 +137,14 @@ impl App {
             note(ui, "Intel and AMD cards need a video driver to encode. On Ubuntu and Debian it is the package va-driver-all.");
         }
         note(ui, "An export tries the card and the processor at the start and goes on with the faster one.");
+    }
+    fn problems(&mut self, ui: &mut egui::Ui) {
+        if let Some(f) = crate::log::file().filter(|f| f.exists()) {
+            heading(ui, "Problems");
+            note(ui, "Zigframe writes down what went wrong. The file stays on your computer; send it along when you report a problem.");
+            if button(ui, icons::FOLDER_OPEN, "Show the file").clicked() {
+                super::show_in_folder(&f);
+            }
+        }
     }
 }

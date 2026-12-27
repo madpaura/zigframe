@@ -56,6 +56,7 @@ pub struct Palette {
     pub light: bool,
 }
 pub const BAD: Color32 = Color32::from_rgb(214, 64, 58);
+pub const WARN: Color32 = Color32::from_rgb(230, 162, 60);
 pub const GOOD: Color32 = Color32::from_rgb(58, 184, 112);
 
 fn mix(a: Rgb, b: Rgb, k: f32) -> Color32 {

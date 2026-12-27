@@ -1,11 +1,10 @@
 #include "media.h"
 #include <math.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 #include <libavcodec/avcodec.h>
 #include <libavdevice/avdevice.h>
-#include <libavfilter/avfilter.h>
-#include <libavfilter/buffersink.h>
 #include <libavformat/avformat.h>
 #include <libavutil/avstring.h>
 #include <libavutil/display.h>
@@ -25,8 +24,29 @@ static void set_err(char *err, int len, const char *what, int code) {
     snprintf(err, len, "%s%s%s", what, *b ? ": " : "", b);
 }
 
+// The last thing FFmpeg complained about on this thread. Its error codes alone say little about a capture that ended.
+static _Thread_local char said[256];
+static void listen(void *ctx, int level, const char *fmt, va_list ap) {
+    if (level <= av_log_get_level()) {
+        va_list shown;
+        va_copy(shown, ap);
+        av_log_default_callback(ctx, level, fmt, shown);
+        va_end(shown);
+    }
+    if (level <= AV_LOG_FATAL || level > AV_LOG_ERROR) return;
+    int prefix = 1;
+    av_log_format_line2(ctx, level, fmt, ap, said, sizeof said, &prefix);
+    said[strcspn(said, "\r\n")] = 0;
+}
+void zr_why(int code, char *out, int len) {
+    set_err(out, len, *said ? said : "no reason given", code);
+    said[0] = 0;
+}
+
 void zr_init(void) {
+    // The default printer leaves out what is above this level.
     av_log_set_level(getenv("ZR_TRACE") ? AV_LOG_VERBOSE : AV_LOG_FATAL);
+    av_log_set_callback(listen);
     avdevice_register_all();
     // The AV1 encoder prints its settings unless told not to.
 #ifdef _WIN32
@@ -41,7 +61,6 @@ void zr_init(void) {
 struct ZrDec {
     AVFormatContext *fmt;
     AVCodecContext *cc;
-    AVFilterGraph *graph; AVFilterContext *sink;
     int si, rot, eof, live, still;
     double tb, start, fps;
     AVPacket *pkt;
@@ -64,7 +83,6 @@ void zr_dec_close(ZrDec *d) {
     if (!d) return;
     avcodec_free_context(&d->cc);
     avformat_close_input(&d->fmt);
-    avfilter_graph_free(&d->graph);
     av_packet_free(&d->pkt);
     av_frame_free(&d->raw); av_frame_free(&d->cur); av_frame_free(&d->next);
     sws_freeContext(d->sws);
@@ -126,16 +144,10 @@ int zr_probe(const char *path, ZrInfo *info, char *err, int errlen) {
     return info->has_audio ? 0 : -1;       // audio-only files are fine
 }
 
-static int desktop_frame(ZrDec *d) {
-    int r = av_buffersink_get_frame(d->sink, d->raw);
-    return r == AVERROR_EOF ? 0 : r < 0 ? r : 1;
-}
-
 // Pull the next decoded frame into d->raw. 1 ok, 0 end, <0 error.
 static int pull(ZrDec *d) {
     int r, bad = 0;
     av_frame_unref(d->raw);
-    if (d->graph) return desktop_frame(d);
     for (;;) {
         r = avcodec_receive_frame(d->cc, d->raw);
         if (r >= 0) return 1;
@@ -290,24 +302,6 @@ int zr_dec_at(ZrDec *d, double t, ZrFrame *out) {
     if (d->have_cur) { fill(d->cur, d->cur_pts, out); return 1; }
     if (d->have_next) { fill(d->next, d->next_pts, out); return 1; }
     return r < 0 ? r : 0;
-}
-
-ZrDec *zr_desktop_open(int output, int fps, int x, int y, int w, int h, int cursor, char *err, int errlen) {
-    const AVFilter *grab = avfilter_get_by_name("ddagrab");
-    if (!grab) { set_err(err, errlen, "GPU desktop capture not available", 0); return NULL; }
-    ZrDec *d = av_mallocz(sizeof *d);
-    d->graph = avfilter_graph_alloc(); d->live = 1; d->fps = fps;
-    char g[400], size[64] = "";
-    if (w > 0 && h > 0) snprintf(size, sizeof size, ":video_size=%dx%d:offset_x=%d:offset_y=%d", w, h, x, y);
-    snprintf(g, sizeof g, "ddagrab=output_idx=%d:framerate=%d:draw_mouse=%d%s,hwdownload,format=bgra,buffersink", output, fps, cursor, size);
-    int r = avfilter_graph_parse2(d->graph, g, &(AVFilterInOut *){0}, &(AVFilterInOut *){0});
-    if (r >= 0) r = avfilter_graph_config(d->graph, NULL);
-    if (r < 0) { set_err(err, errlen, "GPU desktop capture failed", r); zr_dec_close(d); return NULL; }
-    for (unsigned i = 0; i < d->graph->nb_filters; i++)
-        if (!strcmp(d->graph->filters[i]->filter->name, "buffersink")) d->sink = d->graph->filters[i];
-    d->tb = av_q2d(av_buffersink_get_time_base(d->sink));
-    d->raw = av_frame_alloc(); d->cur = av_frame_alloc(); d->next = av_frame_alloc(); d->pkt = av_packet_alloc();
-    return d;
 }
 
 int zr_list_devices(const char *format, char *out, int outlen) {

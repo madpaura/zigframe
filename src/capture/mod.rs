@@ -9,6 +9,10 @@ pub use linux::*;
 mod mac;
 #[cfg(target_os = "macos")]
 pub use mac::*;
+#[cfg(any(windows, test))]
+mod steady;
+#[cfg(windows)]
+mod desk;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
@@ -90,6 +94,7 @@ pub struct Shot<'a> {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Cursor {
     /// Part of the picture.
+    #[cfg_attr(windows, allow(dead_code))]
     Drawn,
     /// Left out of the picture and reported on the side, so it can be styled later.
     Separate,

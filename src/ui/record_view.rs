@@ -26,9 +26,15 @@ impl ScreenPreview {
         self.tex = None;
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (s2, out, ctx, mons) = (stop.clone(), self.latest.clone(), ctx.clone(), t.monitors.clone());
+        let fps = if crate::window::software() { 1 } else { 4 };
         let th = std::thread::spawn(move || {
-            let Ok(mut src) = capture::open(area, &mons, 4, capture::Cursor::Separate, None, &mut |_| {}) else { return };
+            let Ok(mut src) = capture::open(area, &mons, fps, capture::Cursor::Separate, None, &mut |_| {}) else { return };
             while !s2.load(Relaxed) {
+                // Nobody sees it then.
+                if ctx.input(|i| i.viewport().minimized == Some(true)) {
+                    std::thread::sleep(Duration::from_millis(100));
+                    continue;
+                }
                 let got = src.next(&mut |f| {
                     let k = (f.w as f64 / 1100.0).max(1.0);
                     let (mut big, mut small) = (Yuv::default(), Yuv::new((f.w as f64 / k) as usize, (f.h as f64 / k) as usize));
@@ -67,7 +73,11 @@ impl App {
             self.look();
         }
         let p = pal();
-        ui.ctx().request_repaint_after(Duration::from_millis(if self.set.mic || self.set.system { 60 } else { 1000 }));
+        ui.ctx().request_repaint_after(Duration::from_millis(match self.set.mic || self.set.system {
+            true if crate::window::software() => 250,
+            true => 60,
+            false => 1000,
+        }));
         egui::Panel::right("rec-set").exact_size(348.0).frame(egui::Frame::new().fill(p.panel)).show(ui, |ui| {
             egui::Panel::bottom("rec-go").exact_size(100.0).show_separator_line(false).frame(egui::Frame::new().fill(p.panel).inner_margin(egui::Margin::symmetric(16, 8))).show(ui, |ui| {
                 let b = egui::Button::new((icon(icons::CIRCLE_DOT, 19.0).color(p.on), RichText::new("Start recording").size(16.0).strong().color(p.on))).fill(p.accent).corner_radius(12);

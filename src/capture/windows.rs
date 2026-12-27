@@ -1,5 +1,8 @@
+use super::desk::{Copy, Duplicate, Reader};
+use super::steady::{Opener, Steady};
 use super::*;
-use crate::media::{Decoder, Picture};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::{Arc, Mutex};
 use ::windows::Win32::Foundation::{HWND, LPARAM, RECT};
 use ::windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
 use ::windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
@@ -86,15 +89,16 @@ pub fn targets() -> Targets {
 }
 
 struct Grab {
-    d: Decoder,
-    prev: Vec<u8>,
-    area: Area,
+    from: Steady<Box<dyn Reader>>,
+    /// Moves along when the screen gets another size.
+    area: Arc<Mutex<Area>>,
     side: bool,
 }
-fn pointer_reader(a: Area) -> PointerReader {
+fn pointer_reader(area: Arc<Mutex<Area>>) -> PointerReader {
     // Handles as numbers: a raw handle cannot move to another thread.
     let known = [(IDC_IBEAM, Shape::Text), (IDC_HAND, Shape::Hand)].map(|(id, s)| (unsafe { LoadCursorW(None, id) }.map(|c| c.0 as usize).unwrap_or(0), s));
     Box::new(move || {
+        let a = *area.lock().unwrap();
         let mut i = CURSORINFO { cbSize: size_of::<CURSORINFO>() as u32, ..Default::default() };
         unsafe { GetCursorInfo(&mut i) }.ok()?;
         let shape = if i.flags != CURSOR_SHOWING { Shape::Hidden } else { known.iter().find(|k| k.0 != 0 && k.0 == i.hCursor.0 as usize).map_or(Shape::Arrow, |k| k.1) };
@@ -147,45 +151,46 @@ pub fn keys() -> Option<crate::keys::KeyReader> {
 }
 impl Screen for Grab {
     fn pointer(&mut self) -> Option<PointerReader> {
-        self.side.then(|| pointer_reader(self.area))
+        self.side.then(|| pointer_reader(self.area.clone()))
     }
     fn next(&mut self, f: &mut dyn FnMut(Shot)) -> Res<bool> {
-        match self.d.next()? {
-            Some(Picture::Bgra { w, h, data, stride }) => {
-                if self.prev == data {
-                    return Ok(false);
-                }
-                self.prev.clear();
-                self.prev.extend_from_slice(data);
-                f(Shot { w, h, data, stride, rgb: false });
-                Ok(true)
-            }
-            Some(_) => Err("unexpected screen format".into()),
-            None => Err("screen capture ended".into()),
+        let got = self.from.read(|r| r.next(f))?;
+        if self.from.gave_up_fast() {
+            SLOW.store(true, Relaxed);
         }
+        Ok(got.unwrap_or(false))
     }
 }
 
-pub fn open(want: Area, monitors: &[Monitor], fps: u32, cursor: Cursor, _token: Option<String>, _save: &mut dyn FnMut(String)) -> Res<Box<dyn Screen>> {
-    let (side, cursor) = (cursor == Cursor::Separate, cursor == Cursor::Drawn);
-    let all = Targets { monitors: monitors.to_vec(), ..Default::default() }.bounds();
-    let a = want.intersect(all);
+/// The fast way kept ending, so the next recording does not start with it.
+static SLOW: AtomicBool = AtomicBool::new(false);
+
+/// Where to read now: a whole screen that got another size is followed, and any other area is cut to what is there.
+fn place(want: Area, was: &[Monitor], now: &[Monitor]) -> Res<Area> {
+    let whole = was.iter().position(|m| m.area == want).and_then(|i| now.get(i)).map(|m| m.area);
+    let all = Targets { monitors: now.to_vec(), ..Default::default() }.bounds();
+    let a = whole.unwrap_or(want).intersect(all);
     if a.w < 16 || a.h < 16 {
         return Err("the capture area is outside the screen".into());
     }
-    // Fast path: the GPU hands over the desktop image. Needs the area to sit on one display.
-    for m in monitors {
-        if let Some(o) = m.output.filter(|_| m.area.intersect(a) == a) {
-            if let Ok(mut d) = Decoder::desktop(o, fps, [a.x - m.area.x, a.y - m.area.y, a.w, a.h], cursor) {
-                if matches!(d.next(), Ok(Some(Picture::Bgra { .. }))) {
-                    return Ok(Box::new(Grab { d, prev: vec![], area: a, side }));
-                }
-            }
-        }
-    }
-    let o = format!("framerate={fps}:draw_mouse={}:offset_x={}:offset_y={}:video_size={}x{}", cursor as i32, a.x, a.y, a.w, a.h);
-    let (d, _) = Decoder::device("gdigrab", "desktop", &o)?;
-    Ok(Box::new(Grab { d, prev: vec![], area: a, side }))
+    Ok(a)
+}
+pub fn open(want: Area, monitors: &[Monitor], fps: u32, cursor: Cursor, _token: Option<String>, _save: &mut dyn FnMut(String)) -> Res<Box<dyn Screen>> {
+    let area = Arc::new(Mutex::new(place(want, monitors, monitors)?));
+    let opener = |fast: bool| -> Opener<Box<dyn Reader>> {
+        let (was, area, first) = (monitors.to_vec(), area.clone(), AtomicBool::new(true));
+        Arc::new(move || {
+            // Screens may have changed since the last time.
+            let now = if first.swap(false, Relaxed) { was.clone() } else { targets().monitors };
+            let a = place(want, &was, &now)?;
+            let r: Box<dyn Reader> = if fast { Box::new(Duplicate::open(a, fps)?) } else { Box::new(Copy::open(a, fps)) };
+            *area.lock().unwrap() = a;
+            Ok(r)
+        })
+    };
+    let slow = SLOW.load(Relaxed) || std::env::var_os("ZIGFRAME_GRAB").is_some_and(|v| v == "slow");
+    let from = Steady::open((!slow).then(|| opener(true)), opener(false), crate::log::line)?;
+    Ok(Box::new(Grab { from, area, side: cursor == Cursor::Separate }))
 }
 
 pub fn cameras() -> Vec<(String, String)> {
@@ -199,4 +204,54 @@ pub fn camera_input(id: &str) -> (&'static str, String, Vec<&'static str>) {
 /// Whether the recording leaves our own bar out. Windows does that for every window that asks for it.
 pub fn bar_hidden() -> bool {
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn areas_follow_the_screen() {
+        let m = |x, w, h| Monitor { name: String::new(), area: Area { x, y: 0, w, h }, output: None };
+        let was = [m(0, 1920, 1080), m(1920, 1280, 720)];
+        let small = [m(0, 1024, 768)];
+        assert_eq!(place(was[0].area, &was, &small), Ok(small[0].area));
+        assert_eq!(place(Area { x: 900, y: 100, w: 400, h: 300 }, &was, &small), Ok(Area { x: 900, y: 100, w: 124, h: 300 }));
+        assert!(place(was[1].area, &was, &small).is_err());
+    }
+    fn whole() -> Area {
+        targets().monitors[0].area
+    }
+    #[test]
+    fn copying_survives_the_end_of_a_thread() {
+        // A recording opens the reader on one thread, which then ends, and reads on another.
+        let a = whole();
+        let mut r = std::thread::spawn(move || {
+            let mut r = Copy::open(a, 60);
+            assert_eq!(r.next(&mut |_| ()), Ok(true));
+            r
+        })
+        .join()
+        .unwrap();
+        assert_eq!(r.next(&mut |s| assert_eq!((s.w as i32, s.h as i32), (a.w, a.h))), Ok(true));
+    }
+    /// Ends after ten pictures.
+    struct Short(Copy, u32);
+    impl Reader for Short {
+        fn next(&mut self, f: &mut dyn FnMut(Shot)) -> Res<bool> {
+            self.1 = self.1.checked_sub(1).ok_or("access lost")?;
+            self.0.next(f)
+        }
+    }
+    #[test]
+    fn a_lost_screen_comes_back() {
+        let a = whole();
+        let from = Steady::open(Some(Arc::new(move || Ok(Box::new(Short(Copy::open(a, 30), 10)) as Box<dyn Reader>))), Arc::new(move || Ok(Box::new(Copy::open(a, 30)) as Box<dyn Reader>)), |s| println!("{s}")).unwrap();
+        let mut g = Grab { from, area: Arc::new(Mutex::new(a)), side: true };
+        let mut n = 0;
+        for _ in 0..200 {
+            n += g.next(&mut |s| assert_eq!((s.w as i32, s.h as i32), (a.w, a.h))).unwrap() as u32;
+        }
+        // Each reader starts with a full picture.
+        assert!(n >= 3 && g.from.gave_up_fast(), "{n}");
+    }
 }

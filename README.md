@@ -207,7 +207,7 @@ At the start of an export both sides draw some frames in turn, and the faster on
 
 Intel and AMD cards on Linux need a video driver to encode: `sudo apt install va-driver-all`. The state is shown in *Settings*, where you can also switch it off. `zigframe devices` prints it, `export --cpu` does
 one export without the card, and the environment variable `ZIGFRAME_GPU=off` keeps Zigframe away from it. Vulkan is used on Linux, Metal on a Mac, Vulkan or
-Direct3D 12 on Windows. Finding a speaker's outline, for removing what is behind you, always runs on the processor.
+Direct3D 12 on Windows. The app's own window needs no graphics driver on Windows, so it also opens in a virtual machine. Finding a speaker's outline, for removing what is behind you, always runs on the processor.
 
 ## Build it yourself
 

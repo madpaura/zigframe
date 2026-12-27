@@ -167,6 +167,14 @@ impl Doc {
     }
 }
 
+/// How a short message at the top looks.
+#[derive(Clone, Copy, PartialEq)]
+enum Tone {
+    Good,
+    Remark,
+    Bad,
+}
+
 pub struct App {
     ctx: Context,
     set: Settings,
@@ -186,7 +194,7 @@ pub struct App {
     screen: record_view::ScreenPreview,
     doc: Option<Doc>,
     jobs: Vec<Job>,
-    toast: Option<(String, bool, Instant)>,
+    toast: Option<(String, Tone, Instant)>,
     export: Option<export_view::Dialog>,
     queue: Vec<export_view::Task>,
     show_queue: bool,
@@ -272,8 +280,10 @@ pub fn run(open: Option<PathBuf>) -> Res<()> {
     } else if let Some(i) = icon {
         vp = vp.with_icon(egui::IconData { width: i.width(), height: i.height(), rgba: i.into_raw() });
     }
-    let o = eframe::NativeOptions { viewport: vp, renderer: eframe::Renderer::Glow, ..Default::default() };
-    eframe::run_native("Zigframe", o, Box::new(move |cc| Ok(Box::new(App::new(cc, open))))).map_err(|e| format!("cannot open a window: {e}"))
+    crate::window::open("Zigframe", vp, || {
+        let open = open.clone();
+        Box::new(move |cc| Ok(Box::new(App::new(cc, open))))
+    })
 }
 
 const COUNT: Duration = Duration::from_secs(3);
@@ -399,14 +409,19 @@ impl App {
         }
     }
     fn say(&mut self, s: impl Into<String>) {
-        self.toast = Some((s.into(), false, Instant::now()));
+        self.toast = Some((s.into(), Tone::Good, Instant::now()));
+    }
+    /// Something to know about work that succeeded.
+    fn remark(&mut self, s: impl Into<String>) {
+        self.toast = Some((s.into(), Tone::Remark, Instant::now()));
     }
     fn fail(&mut self, s: impl Into<String>) {
         let mut s = s.into();
         if let Some(c) = s.get(..1) {
             s = c.to_uppercase() + &s[1..];
         }
-        self.toast = Some((s, true, Instant::now()));
+        crate::log::line(&format!("shown: {s}"));
+        self.toast = Some((s, Tone::Bad, Instant::now()));
     }
     fn job(&mut self, label: impl Into<String>, f: impl FnOnce(&AtomicU32) -> Res<Finish> + Send + 'static) {
         let (tx, rx) = channel();
@@ -648,7 +663,7 @@ impl App {
                     // Said already, when it was recorded.
                     return Ok(Box::new(|_: &mut App| ()));
                 }
-                return Err("Your microphone recorded only silence. Check that it is not muted before the next take.".into());
+                return Ok(Box::new(|app: &mut App| app.remark("Your screen was recorded, but the microphone picked up no sound. Check that it is on and not muted before the next take.")));
             }
             let out = if mic.file_name().is_some_and(|n| n == "mic.wav") { mic.with_file_name("mic.clean.wav") } else { mic.with_extension("clean.wav") };
             wave::denoise(&mic, &out)?;
@@ -875,7 +890,7 @@ impl App {
                 if enough || a.rec.error.lock().unwrap().is_some() {
                     self.stop_recording(false);
                 } else if !min {
-                    self.ctx.request_repaint_after(Duration::from_millis(100));
+                    self.ctx.request_repaint_after(Duration::from_millis(if crate::window::software() { 250 } else { 100 }));
                 }
             }
             _ => {}
@@ -1117,13 +1132,13 @@ impl App {
     }
 
     fn toast(&mut self) {
-        let Some((s, bad, at)) = &self.toast else { return };
-        let life = if *bad { 9.0 } else { 4.0 };
+        let Some((s, tone, at)) = &self.toast else { return };
+        let life = if *tone == Tone::Good { 4.0 } else { 9.0 };
         if at.elapsed().as_secs_f32() > life {
             self.toast = None;
             return;
         }
-        let (s, bad) = (s.clone(), *bad);
+        let (s, tone, bad) = (s.clone(), *tone, *tone == Tone::Bad);
         self.ctx.request_repaint_after(Duration::from_millis(500));
         // Over the picture, clear of the panel beside it.
         let aside = if self.page == Page::Edit && self.doc.is_some() { -183.0 } else { 0.0 };
@@ -1133,7 +1148,11 @@ impl App {
             egui::Frame::new().fill(if bad { BAD } else { p.raised }).stroke(egui::Stroke::new(1.0, p.line)).shadow(egui::Shadow { offset: [0, 4], blur: 18, spread: 0, color: egui::Color32::from_black_alpha(90) }).corner_radius(10).inner_margin(egui::Margin::symmetric(14, 10)).show(ui, |ui| {
                 ui.set_max_width(620.0);
                 ui.horizontal(|ui| {
-                    ui.label(icon(if bad { icons::CIRCLE_ALERT } else { icons::CIRCLE_CHECK }, 16.0).color(if bad { ink } else { GOOD }));
+                    ui.label(match tone {
+                        Tone::Good => icon(icons::CIRCLE_CHECK, 16.0).color(GOOD),
+                        Tone::Remark => icon(icons::TRIANGLE_ALERT, 16.0).color(WARN),
+                        Tone::Bad => icon(icons::CIRCLE_ALERT, 16.0).color(ink),
+                    });
                     ui.add(egui::Label::new(egui::RichText::new(s).color(ink)).wrap());
                 });
             });
