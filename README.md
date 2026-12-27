@@ -3,7 +3,7 @@
 **Record your screen, edit it and export it for YouTube, all in one app.**
 Runs on Windows and Linux laptops. One download, nothing else to install.
 
-[**Download**](https://github.com/madpaura/zipreel/releases/latest) · [What it does](#what-it-does) · [Install](#install) · [All features](#record) · [Keys](#keys)
+[**Download**](https://github.com/madpaura/zigframe/releases/latest) · [What it does](#what-it-does) · [Install](#install) · [All features](#record) · [Keys](#keys)
 
 ![The Zigframe editor: a screen recording with a camera circle and captions on a moving violet background, and below it a timeline with rows for text, zoom, blur, transitions, clips and sound](docs/editor.webp)
 
@@ -82,7 +82,7 @@ A theme sets the background, frame, camera, pointer, captions and sound with one
 
 ## Install
 
-Get the files from the [latest release](https://github.com/madpaura/zipreel/releases/latest).
+Get the files from the [latest release](https://github.com/madpaura/zigframe/releases/latest).
 
 **Windows 10 and 11:** unzip `Zigframe-…-windows-setup.zip` and run what is inside. It needs no administrator rights.
 `…-windows-portable.zip` holds the same app without an installer.
@@ -220,8 +220,8 @@ writes takes, `src/render.rs` draws a frame for both the preview and the export
 Zigframe is new. It has been tested on a real Linux laptop with X11, and on Windows only in a simulation so far, so reports
 from Windows and Wayland help the most.
 
-- [Tell me what you think](https://github.com/madpaura/zipreel/issues/new?template=feedback.yml), also if you stopped using it
-- [Something is broken](https://github.com/madpaura/zipreel/issues/new?template=bug.yml)
+- [Tell me what you think](https://github.com/madpaura/zigframe/issues/new?template=feedback.yml), also if you stopped using it
+- [Something is broken](https://github.com/madpaura/zigframe/issues/new?template=bug.yml)
 
 ## How it is made
 

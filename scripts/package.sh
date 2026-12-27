@@ -25,7 +25,7 @@ cat > "$D/DEBIAN/control" <<C
 Package: zigframe
 Version: $V
 Architecture: amd64
-Maintainer: Zigframe <https://github.com/madpaura/zipreel>
+Maintainer: Zigframe <https://github.com/madpaura/zigframe>
 Installed-Size: $(du -sk "$D/usr" | cut -f1)
 Depends: libc6 (>= 2.35), libgcc-s1
 Replaces: zipreel
@@ -33,7 +33,7 @@ Conflicts: zipreel
 Recommends: libegl1, libgl1, libx11-6, libva2, libva-drm2, va-driver-all
 Section: video
 Priority: optional
-Homepage: https://github.com/madpaura/zipreel
+Homepage: https://github.com/madpaura/zigframe
 Description: Fast screen recorder and video editor
  Records screen, camera, microphone and computer sound, and edits the result.
 C
