@@ -1,12 +1,74 @@
 # <picture><source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg"><img src="assets/logo.svg" alt="Zipreel" height="72"></picture>
 
-A fast screen recorder and video editor for people who make YouTube videos.
+**Record your screen, edit it and export it for YouTube, all in one app.**
 Runs on Windows and Linux laptops. One download, nothing else to install.
+
+[**Download**](https://github.com/madpaura/zipreel/releases/latest) · [What it does](#what-it-does) · [Install](#install) · [All features](#record) · [Keys](#keys)
+
+![The Zipreel editor: a screen recording with a camera circle and captions on a moving violet background, tools and timeline below](docs/editor.webp)
+
+<!-- Video 1: put the cursor on the empty line below and drop zipreel-tour.mp4 -->
+
+<!-- Video 2: put the cursor on the empty line below and drop zipreel-how-to.mp4 -->
+
+## What it does
+
+### Record, and stay out of the way
+
+The window shrinks to a small bar: pause, stop, draw, mark a chapter, start again. Screen, camera, microphone and
+computer sound are kept apart, so you can change each of them later.
+
+![The recording bar over a dashboard, with pause, stop, draw and chapter](docs/bar.webp)
+
+### Zoom where the action is
+
+Zipreel remembers your mouse. It can zoom in on every click, or glide after the pointer all the time.
+
+![The picture zooms in and follows the mouse across a chart](docs/zoom.webp)
+
+### Cut by selecting, or by deleting words
+
+Drag over a part of the timeline to cut it, slow it down, blur it or add text.
+
+![A part of the timeline is selected and cut out](docs/select.webp)
+
+Captions are made on your own computer, without sending your voice anywhere. Delete a word and that moment is gone from the video too.
+
+![Captions appear, and words deleted from the text are cut from the video](docs/captions.webp)
+
+Long silences go in one step.
+
+![Silent parts are marked in red and removed](docs/pauses.webp)
+
+### Polish in one click
+
+Your theme, zooms on your clicks, no long pauses and an even voice, in one step. One undo takes it back.
+
+![The Polish window changes the look of the whole video](docs/polish.webp)
+
+### Backgrounds and themes
+
+39 drawn backgrounds in any colours you like. The soft ones can move slowly. Or use a gradient, one colour or your own picture.
+
+![A recording on twelve different backgrounds, one after the other](docs/backgrounds.webp)
+
+<details>
+<summary>See all 39</summary>
+
+![All 39 backgrounds with their names](docs/all-backgrounds.webp)
+
+</details>
+
+A theme sets the background, frame, camera, pointer, captions and sound with one click. There are twenty, and you can save and share your own.
+
+![The Themes panel](docs/themes.webp)
 
 ## Install
 
-**Windows 10 and 11:** run `Zipreel-…-windows-setup.exe`. It needs no administrator rights.
-`…-windows-portable.exe` is the same app without an installer.
+Get the files from the [latest release](https://github.com/madpaura/zipreel/releases/latest).
+
+**Windows 10 and 11:** unzip `Zipreel-…-windows-setup.zip` and run what is inside. It needs no administrator rights.
+`…-windows-portable.zip` holds the same app without an installer.
 The files are not code-signed, so SmartScreen shows a warning the first time: choose *More info*, then *Run anyway*.
 
 **Ubuntu 22.04+, Debian 12+:** `sudo apt install ./zipreel_…_amd64.deb`
@@ -56,8 +118,7 @@ If the app or the computer goes down while recording, the take is under *Your vi
   formats, outline, shadow, mirror, zoom
 - **Remove what is behind you**, or blur it, without a green screen. Green screens work too
 - Backgrounds: 39 drawn scenes in any colours, some of which can move, or a glow, a gradient, one colour, your own
-  pictures or the blurred screen, with space, corners and shadow
-  to your taste; a window, browser, laptop or phone frame around the screen
+  pictures or the blurred screen, with space, corners and shadow to your taste; a window, browser, laptop or phone frame around the screen
 - Record your voice over the finished video
 - Sound: background noise and echo removal, bass, middle and treble, even loudness, click and transition sounds,
   music that gets quieter while you talk
@@ -65,6 +126,8 @@ If the app or the computer goes down while recording, the take is under *Your vi
   pointer, captions, text colours and sound, and optionally your intro texts and pictures. Rename, copy, delete, or
   save one as a file to share, and choose the one every new recording starts with
 - Chapters, copied in the form YouTube reads
+
+### Keys
 
 | Key | Does |
 |---|---|
