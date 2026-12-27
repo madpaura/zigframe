@@ -61,7 +61,7 @@ if [ ! -f "$M/model.bin" ]; then
   tar xjf base.tar.bz2 --strip-components 1
   python3 -m venv env && env/bin/pip -q install numpy onnx
   env/bin/python "$ROOT/scripts/speech-model.py" . base mel.npz full.bin
-  cmake -S "$SRC/whisper" -B quant -DGGML_METAL=OFF -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF >/dev/null
+  cmake -S "$SRC/whisper" -B quant -DGGML_METAL=OFF -DGGML_BLAS=OFF -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF >/dev/null
   cmake --build quant -j"$JOBS" --target whisper-quantize >/dev/null
   quant/bin/whisper-quantize full.bin model.bin q5_1 >/dev/null
   mv model.bin "$M/model.bin"; cd "$M"; rm -rf get

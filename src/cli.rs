@@ -2,6 +2,7 @@
 use crate::{audio, capture, export, media, project::*, record, wave};
 use crate::media::Format;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering::Relaxed;
 use std::time::Duration;
 
 fn opt<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
@@ -238,7 +239,7 @@ fn export(args: &[String]) -> media::Res<()> {
     let prog = std::sync::Arc::<export::Progress>::default();
     let t = export::run(&p, &s, &prog)?;
     let tried = *prog.tried.lock().unwrap();
-    println!("{:.1} s of video in {t:.1} s ({:.1}x) with {}, effects on {}", s.span(&p).1, s.span(&p).1 / t, s.codec.label, crate::gpu::get().filter(|_| tried.is_none_or(|(a, b)| a <= b * 1.03)).map_or("the processor".into(), |g| g.name.clone()));
+    println!("{:.1} s of video in {t:.1} s ({:.1}x) with {}, effects on {}", s.span(&p).1, s.span(&p).1 / t, if prog.gave_up.load(Relaxed) { "CPU, after the graphics card's encoder failed" } else { &s.codec.label }, crate::gpu::get().filter(|_| tried.is_none_or(|(a, b)| a <= b * 1.03)).map_or("the processor".into(), |g| g.name.clone()));
     if let Some((a, b)) = tried {
         println!("tried both at the start: graphics card {a:.1} ms a frame, processor {b:.1} ms a frame");
     }
@@ -335,8 +336,13 @@ fn bench_gpu(args: &[String]) -> media::Res<()> {
 fn listen(args: &[String]) -> media::Res<()> {
     let f = PathBuf::from(args.first().ok_or("usage: zigframe listen SOUND.wav [--lang en] [--translate] [--model FILE]")?);
     let t = std::time::Instant::now();
-    let ask = crate::speech::Ask { sound: &f, lang: opt(args, "--lang").unwrap_or("auto"), translate: has(args, "--translate"), model: opt(args, "--model").map(PathBuf::from) };
-    let r = crate::speech::listen(&ask, &Default::default(), &|_| ())?;
+    // Projects keep their sound in one format; a file from elsewhere can have any.
+    let own = std::env::temp_dir().join(format!("zigframe-listen-{}.wav", std::process::id()));
+    media::extract_audio(&f, &own, &mut |_| true)?;
+    let ask = crate::speech::Ask { sound: &own, lang: opt(args, "--lang").unwrap_or("auto"), translate: has(args, "--translate"), model: opt(args, "--model").map(PathBuf::from) };
+    let r = crate::speech::listen(&ask, &Default::default(), &|_| ());
+    let _ = std::fs::remove_file(&own);
+    let r = r?;
     for w in &r.words {
         println!("{:7.2} {:7.2} {}", w.a, w.b, w.text);
     }

@@ -57,6 +57,8 @@ pub struct Progress {
     pub done: AtomicU64,
     pub total: AtomicU64,
     pub cancel: AtomicBool,
+    /// The graphics card's encoder failed and the processor did the work.
+    pub gave_up: AtomicBool,
 }
 
 /// Lets the graphics card and the processor take turns at the start of an export and keeps the faster one.
@@ -125,10 +127,17 @@ pub fn run(p: &Project, s: &Settings, prog: &Arc<Progress>) -> Res<f64> {
     // Written next to the target and renamed at the end, so a half export never replaces a good one.
     let path = mp4(&s.path);
     let part = path.with_extension("part.mp4");
-    let r = match s.limit {
+    let make = |s: &Settings| match s.limit {
         None => encode(p, s, prog, total, &part, None),
         Some(mb) => within(p, s, prog, total, &part, mb, len),
     };
+    let mut r = make(s);
+    // A graphics card can start well and still give up on the way. The processor always can.
+    if r.is_err() && s.codec.is_gpu() && !prog.cancel.load(Relaxed) {
+        prog.done.store(0, Relaxed);
+        prog.gave_up.store(true, Relaxed);
+        r = make(&Settings { codec: Codec::cpu_for(s.codec.format()), ..s.clone() });
+    }
     if r.is_err() || prog.cancel.load(Relaxed) {
         let _ = std::fs::remove_file(&part);
         r?;

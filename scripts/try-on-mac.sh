@@ -28,11 +28,12 @@ cp assets/icons/512.png out/picture.png
 run must new 60 new out/p.zigframe out/picture.png out/voice.wav
 for f in h264 hevc; do
   run must "export-$f" 180 export out/p.zigframe "out/$f.mp4" --height 1080 --format $f
+  grep -q failed "out/export-$f.txt" && { echo "the media engine failed, see why:"; ZR_TRACE=1 "$Z" export out/p.zigframe out/why.mp4 --height 1080 --format $f 2>&1 | grep -iE 'videotoolbox|error' | head -20; bad=1; }
   run must "export-$f-cpu" 180 export out/p.zigframe "out/$f-cpu.mp4" --height 1080 --format $f --cpu
 done
 run must still 60 still out/p.zigframe 1 out/still.png
 run must listen 180 listen out/voice.wav --lang en
-grep -qi words out/listen.txt || { echo "the words are wrong"; bad=1; }
+grep -qi "words down" <(awk '{printf "%s ", $3}' out/listen.txt) || { echo "the words are wrong"; bad=1; }
 if run may record 60 record --seconds 5 --fps 60 --keys --out out/take; then
   run must take 60 new out/take.zigframe out/take
   run must take-export 120 export out/take.zigframe out/take.mp4

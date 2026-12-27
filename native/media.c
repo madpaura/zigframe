@@ -26,7 +26,7 @@ static void set_err(char *err, int len, const char *what, int code) {
 }
 
 void zr_init(void) {
-    av_log_set_level(AV_LOG_FATAL);
+    av_log_set_level(getenv("ZR_TRACE") ? AV_LOG_VERBOSE : AV_LOG_FATAL);
     avdevice_register_all();
     // The AV1 encoder prints its settings unless told not to.
 #ifdef _WIN32
@@ -444,7 +444,8 @@ ZrEnc *zr_enc_open(const char *path, const ZrEncOpts *o, char *err, int errlen) 
         if (o->realtime) av_dict_set(&opt, "prio_speed", "1", 0);
         // Quality runs from 1 to 100 here, and more is better.
         if (cap <= 0) { e->v->flags |= AV_CODEC_FLAG_QSCALE; e->v->global_quality = av_clip(110 - 2 * crf, 30, 90) * FF_QP2LAMBDA; }
-        if (o->realtime) e->v->max_b_frames = 0;
+        // With frames out of order, H.264 failed on GitHub's Mac. HEVC did not.
+        if (o->realtime || !hevc) e->v->max_b_frames = 0;
     } else if (vaapi) {
         what = "GPU encoder not available";
         if ((r = av_hwdevice_ctx_create(&e->hwdev, AV_HWDEVICE_TYPE_VAAPI, o->device, NULL, 0)) < 0) goto fail;
