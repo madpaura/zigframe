@@ -10,13 +10,19 @@ Runs on Windows and Linux laptops. One download, nothing else to install.
 <!-- Video 1: put the cursor on the empty line below and drop zigframe-tour.mp4 -->
 
 
-https://github.com/user-attachments/assets/eeb8d030-deac-43db-8e77-ce800b5723ad
+
+https://github.com/user-attachments/assets/d279431f-cb81-4be1-b82b-3754d5ff9af0
+
+
 
 
 <!-- Video 2: put the cursor on the empty line below and drop zigframe-how-to.mp4 -->
 
 
-https://github.com/user-attachments/assets/61edcb59-68ba-445d-ad69-92e27cb1c90e
+
+https://github.com/user-attachments/assets/798406d1-58a7-4a5d-ba12-0691ce5ebb37
+
+
 
 
 ## What it does
