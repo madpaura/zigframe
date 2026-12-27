@@ -1,5 +1,6 @@
 #include "media.h"
 #include <math.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 #include <libavcodec/avcodec.h>
@@ -25,8 +26,23 @@ static void set_err(char *err, int len, const char *what, int code) {
     snprintf(err, len, "%s%s%s", what, *b ? ": " : "", b);
 }
 
+// The last thing FFmpeg complained about on this thread. Its error codes alone say little about a capture that ended.
+static _Thread_local char said[256];
+static void listen(void *ctx, int level, const char *fmt, va_list ap) {
+    if (level <= AV_LOG_FATAL) { av_log_default_callback(ctx, level, fmt, ap); return; }
+    if (level > AV_LOG_ERROR) return;
+    int prefix = 1;
+    av_log_format_line2(ctx, level, fmt, ap, said, sizeof said, &prefix);
+    said[strcspn(said, "\r\n")] = 0;
+}
+void zr_why(int code, char *out, int len) {
+    set_err(out, len, *said ? said : "no reason given", code);
+    said[0] = 0;
+}
+
 void zr_init(void) {
     av_log_set_level(AV_LOG_FATAL);
+    av_log_set_callback(listen);
     avdevice_register_all();
     // The AV1 encoder prints its settings unless told not to.
 #ifdef _WIN32
@@ -295,6 +311,7 @@ int zr_dec_at(ZrDec *d, double t, ZrFrame *out) {
 ZrDec *zr_desktop_open(int output, int fps, int x, int y, int w, int h, int cursor, char *err, int errlen) {
     const AVFilter *grab = avfilter_get_by_name("ddagrab");
     if (!grab) { set_err(err, errlen, "GPU desktop capture not available", 0); return NULL; }
+    said[0] = 0;
     ZrDec *d = av_mallocz(sizeof *d);
     d->graph = avfilter_graph_alloc(); d->live = 1; d->fps = fps;
     char g[400], size[64] = "";
@@ -302,7 +319,7 @@ ZrDec *zr_desktop_open(int output, int fps, int x, int y, int w, int h, int curs
     snprintf(g, sizeof g, "ddagrab=output_idx=%d:framerate=%d:draw_mouse=%d%s,hwdownload,format=bgra,buffersink", output, fps, cursor, size);
     int r = avfilter_graph_parse2(d->graph, g, &(AVFilterInOut *){0}, &(AVFilterInOut *){0});
     if (r >= 0) r = avfilter_graph_config(d->graph, NULL);
-    if (r < 0) { set_err(err, errlen, "GPU desktop capture failed", r); zr_dec_close(d); return NULL; }
+    if (r < 0) { zr_why(r, err, errlen); zr_dec_close(d); return NULL; }
     for (unsigned i = 0; i < d->graph->nb_filters; i++)
         if (!strcmp(d->graph->filters[i]->filter->name, "buffersink")) d->sink = d->graph->filters[i];
     d->tb = av_q2d(av_buffersink_get_time_base(d->sink));

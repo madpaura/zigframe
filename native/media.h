@@ -21,6 +21,7 @@ typedef struct ZrDec ZrDec;
 typedef struct ZrEnc ZrEnc;
 
 void zr_init(void);
+void zr_why(int code, char *out, int len);             // what went wrong last on this thread
 int  zr_probe(const char *path, ZrInfo *info, char *err, int errlen);
 
 // format/options are only for capture devices ("v4l2", "dshow", "gdigrab"); options is "k=v:k=v".

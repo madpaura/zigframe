@@ -46,6 +46,7 @@ struct RawEnc(c_void);
 
 unsafe extern "C" {
     fn zr_init();
+    fn zr_why(code: c_int, out: *mut c_char, n: c_int);
     fn zr_probe(path: *const c_char, info: *mut ZrInfo, err: *mut c_char, n: c_int) -> c_int;
     fn zr_dec_open(url: *const c_char, fmt: *const c_char, opts: *const c_char, threads: c_int, info: *mut ZrInfo, err: *mut c_char, n: c_int) -> *mut RawDec;
     fn zr_dec_next(d: *mut RawDec, f: *mut ZrFrame) -> c_int;
@@ -238,7 +239,11 @@ impl Decoder {
         match unsafe { zr_dec_next(self.0, &mut f) } {
             1 => Ok(Some(self.wrap(f))),
             0 => Ok(None),
-            _ => Err("capture stopped".into()),
+            r => {
+                let mut e = ErrBuf::new();
+                unsafe { zr_why(r, e.0.as_mut_ptr(), 256) };
+                Err(format!("capture stopped ({})", e.msg()))
+            }
         }
     }
     /// The frame on screen at `t` seconds. Sequential access is cheap; jumps seek.
