@@ -8,6 +8,7 @@ pub mod icons;
 mod item_view;
 mod look_view;
 mod saving;
+pub(crate) use saving::draft;
 mod settings_view;
 mod record_view;
 mod sound_view;
@@ -221,7 +222,7 @@ pub struct App {
     window: Option<usize>,
 }
 
-/// Ctrl+Alt+R and Ctrl+Alt+P work from any app (Windows and X11). `zipreel toggle` covers Wayland.
+/// Ctrl+Alt+R and Ctrl+Alt+P work from any app (Windows and X11). `zigframe toggle` covers Wayland.
 fn remote_control(ctx: &Context) -> ((Receiver<Remote>, std::sync::mpsc::Sender<Remote>), Option<global_hotkey::GlobalHotKeyManager>, bool) {
     use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState, hotkey::*};
     let (tx, rx) = channel();
@@ -258,12 +259,12 @@ fn remote_control(ctx: &Context) -> ((Receiver<Remote>, std::sync::mpsc::Sender<
 
 pub fn run(open: Option<PathBuf>) -> Res<()> {
     let icon = image::load_from_memory(include_bytes!("../../assets/icon.png")).map(|i| i.to_rgba8()).ok();
-    let mut vp = egui::ViewportBuilder::default().with_title("Zipreel").with_app_id("zipreel").with_inner_size([1280.0, 800.0]).with_min_inner_size([900.0, 560.0]).with_transparent(true);
+    let mut vp = egui::ViewportBuilder::default().with_title("Zigframe").with_app_id("zigframe").with_inner_size([1280.0, 800.0]).with_min_inner_size([900.0, 560.0]).with_transparent(true);
     if let Some(i) = icon {
         vp = vp.with_icon(egui::IconData { width: i.width(), height: i.height(), rgba: i.into_raw() });
     }
     let o = eframe::NativeOptions { viewport: vp, renderer: eframe::Renderer::Glow, ..Default::default() };
-    eframe::run_native("Zipreel", o, Box::new(move |cc| Ok(Box::new(App::new(cc, open))))).map_err(|e| format!("cannot open a window: {e}"))
+    eframe::run_native("Zigframe", o, Box::new(move |cc| Ok(Box::new(App::new(cc, open))))).map_err(|e| format!("cannot open a window: {e}"))
 }
 
 const COUNT: Duration = Duration::from_secs(3);
@@ -364,13 +365,13 @@ impl App {
         let lost = record::unfinished(&a.set.folder);
         if !lost.is_empty() {
             for d in &lost {
-                a.set.add_recent(d.join("project.zipreel"));
+                a.set.add_recent(crate::names::project(d));
             }
             a.say("A recording was cut short. It is the first one under Your videos.");
         }
         if let Some(f) = open {
             let f = std::path::absolute(&f).unwrap_or(f);
-            if f.extension().is_some_and(|e| e == "zipreel") { a.open_project(&f) } else if f.extension().is_some_and(|e| e == crate::styles::PARCEL) { a.take_theme(&f) } else { a.import(vec![f]) }
+            if crate::names::is_project(&f) { a.open_project(&f) } else if crate::styles::is_parcel(&f) { a.take_theme(&f) } else { a.import(vec![f]) }
         }
         a
     }
@@ -569,7 +570,7 @@ impl App {
             let mut p = Project::new(&name);
             p.fps = m.fps;
             p.pointer.show = m.show_mouse;
-            self.doc = Some(Doc::new(p, dir.join("project.zipreel"), &self.ctx));
+            self.doc = Some(Doc::new(p, crate::names::project(dir), &self.ctx));
         }
         let d = self.doc.as_mut().unwrap();
         let id = d.p.add_recording(dir, &m);
@@ -674,8 +675,8 @@ impl App {
     }
     /// Opens a recording folder, including one left behind by a crash.
     fn open_folder(&mut self, dir: &Path) {
-        if dir.join("project.zipreel").exists() || saving::draft(&dir.join("project.zipreel")).exists() {
-            return self.open_project(&dir.join("project.zipreel"));
+        if crate::names::project(dir).exists() || saving::draft(&crate::names::project(dir)).exists() {
+            return self.open_project(&crate::names::project(dir));
         }
         let dir = dir.to_path_buf();
         self.job("Opening the recording", move |_| {
@@ -696,7 +697,7 @@ impl App {
         if self.doc.is_none() {
             let dir = record::new_dir(&self.set.folder, "Project");
             let name = dir.file_name().unwrap_or_default().to_string_lossy().into_owned();
-            let file = dir.join("project.zipreel");
+            let file = dir.join("project.zigframe");
             self.set.add_recent(file.clone());
             self.doc = Some(Doc::new(Project::new(&name), file, &self.ctx));
         }
@@ -1021,7 +1022,7 @@ impl App {
         ui.horizontal_centered(|ui| {
             ui.add_space(6.0);
             logo(ui);
-            ui.label(RichText::new("Zipreel").size(16.0).strong());
+            ui.label(RichText::new("Zigframe").size(16.0).strong());
             ui.add_space(12.0);
             let mut page = self.page;
             ui.allocate_ui(egui::vec2(168.0, 30.0), |ui| choice(ui, &mut page, &[(Page::Record, "Record"), (Page::Edit, "Edit")]));
@@ -1132,8 +1133,8 @@ impl eframe::App for App {
         let drop: Vec<PathBuf> = ui.ctx().input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
         if !drop.is_empty() {
             match &drop[..] {
-                [f] if f.extension().is_some_and(|e| e == "zipreel") => self.leave(saving::Then::Open(f.clone())),
-                [f] if f.extension().is_some_and(|e| e == crate::styles::PARCEL) => self.take_theme(f),
+                [f] if crate::names::is_project(&f) => self.leave(saving::Then::Open(f.clone())),
+                [f] if crate::styles::is_parcel(&f) => self.take_theme(f),
                 [f] if f.join("recording.json").exists() => self.leave(saving::Then::Folder(f.clone())),
                 _ => self.import(drop),
             }

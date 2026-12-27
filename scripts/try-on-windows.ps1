@@ -3,7 +3,7 @@ $ErrorActionPreference = "Stop"
 New-Item -ItemType Directory -Force out | Out-Null
 $setup = (Get-Item dist/*-setup.exe).FullName
 Start-Process $setup "/S" -Wait
-$exe = "$env:LOCALAPPDATA\Programs\Zipreel\Zipreel.exe"
+$exe = "$env:LOCALAPPDATA\Programs\Zigframe\Zigframe.exe"
 if (!(Test-Path $exe)) { throw "the installer did not put the app in place" }
 $out = (Resolve-Path out).Path
 
@@ -17,9 +17,9 @@ function Zip($name, $arguments, $seconds) {
 }
 Zip "devices" "devices" 60
 Zip "record" "record --seconds 5 --fps 30 --out `"$out\take`"" 60
-Zip "new" "new `"$out\p.zipreel`" `"$out\take`"" 60
-Zip "export" "export `"$out\p.zipreel`" `"$out\video.mp4`"" 120
-Zip "still" "still `"$out\p.zipreel`" 2 `"$out\still.png`"" 60
+Zip "new" "new `"$out\p.zigframe`" `"$out\take`"" 60
+Zip "export" "export `"$out\p.zigframe`" `"$out\video.mp4`"" 120
+Zip "still" "still `"$out\p.zigframe`" 2 `"$out\still.png`"" 60
 if ((Get-Item "$out\video.mp4").Length -lt 5000) { throw "the exported video is empty" }
 
 # Hosted machines have no graphics driver, so the window may be refused there; report it only.

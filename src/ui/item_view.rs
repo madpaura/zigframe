@@ -417,7 +417,7 @@ impl App {
         let Some(d) = &mut self.doc else { return };
         let tracks: Vec<_> = d.p.clips.iter().filter_map(|c| d.p.media(c.media)?.mouse.as_ref()).filter_map(|f| crate::mouse::get(f)).collect();
         if tracks.is_empty() {
-            return note(ui, "These clips have no recorded mouse path. Everything you record with Zipreel has one.");
+            return note(ui, "These clips have no recorded mouse path. Everything you record with Zigframe has one.");
         }
         let clicks = tracks.iter().any(|t| !t.clicks.is_empty());
         heading(ui, "Follow the mouse");

@@ -166,7 +166,7 @@ fn within(p: &Project, s: &Settings, prog: &Arc<Progress>, total: u64, part: &Pa
 /// Guesses the file size in megabytes by encoding a few short samples.
 pub fn estimate(p: &Project, s: &Settings, cancel: &AtomicBool) -> Res<f64> {
     let (start, len) = s.span(p);
-    let tmp = std::env::temp_dir().join(format!("zipreel-size-{}-{:?}.mp4", std::process::id(), std::thread::current().id()));
+    let tmp = std::env::temp_dir().join(format!("zigframe-size-{}-{:?}.mp4", std::process::id(), std::thread::current().id()));
     let r = (|| {
         let mut enc = Encoder::open(&tmp, &EncOpts { w: s.size.0, h: s.size.1, fps: s.fps, realtime: false, crf: s.crf(), effort: s.effort, bitrate: None, audio: None, codec: &s.codec })?;
         let mut r = Renderer::new(true);

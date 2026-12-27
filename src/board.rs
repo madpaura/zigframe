@@ -7,7 +7,7 @@ use std::process::{Child, Command};
 
 /// Shows `f` over `area` of the desktop, or on the whole screen.
 pub fn open(f: &Yuv, area: Area, whole: bool) -> Res<Child> {
-    let file = std::env::temp_dir().join(format!("zipreel-board-{}.raw", std::process::id()));
+    let file = std::env::temp_dir().join(format!("zigframe-board-{}.raw", std::process::id()));
     std::fs::write(&file, f.to_rgba()).map_err(|e| e.to_string())?;
     let n = [f.w as i32, f.h as i32, area.x, area.y, area.w, area.h, whole as i32].map(|n| n.to_string());
     std::env::current_exe().and_then(|e| Command::new(e).arg("--board").arg(file).args(n).spawn()).map_err(|e| e.to_string())
@@ -49,13 +49,13 @@ pub fn run(args: &[String]) -> Res<()> {
         return Err("nothing to draw on".into());
     }
     let img = egui::ColorImage::new([w as usize, h as usize], raw.chunks_exact(4).map(|c| Color32::from_rgb(c[0], c[1], c[2])).collect());
-    let mut vp = egui::ViewportBuilder::default().with_title("Zipreel drawing").with_app_id("zipreel").with_decorations(false).with_always_on_top().with_taskbar(false).with_position([x as f32, y as f32]);
+    let mut vp = egui::ViewportBuilder::default().with_title("Zigframe drawing").with_app_id("zigframe").with_decorations(false).with_always_on_top().with_taskbar(false).with_position([x as f32, y as f32]);
     if aw > 0 {
         vp = vp.with_inner_size([aw as f32, ah as f32]);
     }
     let o = eframe::NativeOptions { viewport: vp.with_fullscreen(whole != 0 && aw <= 0), renderer: eframe::Renderer::Glow, ..Default::default() };
     let b = Board { area: Area { x, y, w: aw, h: ah }, placed: aw <= 0, whole: whole != 0, raw: Some(img), tex: None, lines: vec![], tool: Tool::Pen, color: 0, drawing: false };
-    eframe::run_native("Zipreel drawing", o, Box::new(move |cc| {
+    eframe::run_native("Zigframe drawing", o, Box::new(move |cc| {
         crate::ui::theme::apply(&cc.egui_ctx);
         Ok(Box::new(b))
     })).map_err(|e| e.to_string())

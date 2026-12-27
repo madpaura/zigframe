@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds the static media libraries (FFmpeg, x264, x265, SVT-AV1, dav1d) that Zipreel links in.
+# Builds the static media libraries (FFmpeg, x264, x265, SVT-AV1, dav1d) that Zigframe links in.
 # usage: build-deps.sh linux|windows
 set -euo pipefail
 T=${1:?linux or windows}

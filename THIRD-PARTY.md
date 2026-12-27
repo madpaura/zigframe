@@ -1,6 +1,6 @@
-# Third-party software in Zipreel
+# Third-party software in Zigframe
 
-Zipreel is licensed under GPL-3.0-or-later (see LICENSE), because it includes x264 and x265.
+Zigframe is licensed under GPL-3.0-or-later (see LICENSE), because it includes x264 and x265.
 The programs below are built into it. The source of each is at the link given.
 
 | Part | Licence | Source |

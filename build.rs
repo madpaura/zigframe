@@ -5,7 +5,7 @@ fn main() {
     let os = env::var("CARGO_CFG_TARGET_OS").unwrap();
     let deps = root.join("deps").join(&os);
     println!("cargo:rerun-if-changed=native");
-    println!("cargo:rerun-if-changed=packaging/zipreel.ico");
+    println!("cargo:rerun-if-changed=packaging/zigframe.ico");
     println!("cargo:rerun-if-changed={}", deps.join("lib").display());
     println!("cargo:rerun-if-changed={}", deps.join("lib/libzrspeech_avx2.a").display());
     if !deps.join("lib/libavcodec.a").exists() {
@@ -45,7 +45,7 @@ fn main() {
             println!("cargo:rustc-link-lib={l}");
         }
         let rc = PathBuf::from(env::var("OUT_DIR").unwrap());
-        std::fs::write(rc.join("app.rc"), format!("1 ICON \"{}\"\n", root.join("packaging/zipreel.ico").display())).unwrap();
+        std::fs::write(rc.join("app.rc"), format!("1 ICON \"{}\"\n", root.join("packaging/zigframe.ico").display())).unwrap();
         let ok = std::process::Command::new("x86_64-w64-mingw32-windres")
             .arg(rc.join("app.rc")).arg("-O").arg("coff").arg("-o").arg(rc.join("app.res"))
             .status().map(|s| s.success()).unwrap_or(false);

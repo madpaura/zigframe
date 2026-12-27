@@ -67,7 +67,7 @@ impl Default for Settings {
     fn default() -> Self {
         let base = dirs::video_dir().or_else(dirs::home_dir).unwrap_or_default();
         Settings {
-            folder: base.join("Zipreel"),
+            folder: crate::names::videos(&base),
             source: Source::Screen,
             monitor: 0,
             area: None,
@@ -107,7 +107,7 @@ impl Default for Settings {
     }
 }
 fn file() -> Option<PathBuf> {
-    Some(dirs::config_dir()?.join("zipreel").join("settings.json"))
+    Some(crate::names::config()?.join("settings.json"))
 }
 impl Settings {
     pub fn load() -> Self {

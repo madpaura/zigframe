@@ -88,7 +88,7 @@ impl App {
                     if button(ui, icons::KEYBOARD, "All shortcuts").clicked() {
                         self.show_keys = true;
                     }
-                    note(ui, format!("Zipreel {}", env!("CARGO_PKG_VERSION")));
+                    note(ui, format!("Zigframe {}", env!("CARGO_PKG_VERSION")));
                 });
             });
         });
@@ -116,7 +116,7 @@ impl App {
         heading(ui, "Graphics card");
         let encoder = self.gpu.lock().unwrap().as_ref().map(|v| Codec::best(v, media::Format::H264).is_some());
         let card = crate::card::state();
-        if toggle(ui, &mut self.set.gpu, "Use it when it works").on_hover_text("Zipreel tests your graphics card and lets it draw effects and encode video. If it fails, the processor takes over.").changed() {
+        if toggle(ui, &mut self.set.gpu, "Use it when it works").on_hover_text("Zigframe tests your graphics card and lets it draw effects and encode video. If it fails, the processor takes over.").changed() {
             if self.set.gpu { super::look_for_card(ui.ctx()) } else { crate::card::stop() }
         }
         if !self.set.gpu {

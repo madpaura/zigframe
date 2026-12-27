@@ -45,7 +45,7 @@ fn x11_targets() -> Result<Targets, Box<dyn std::error::Error>> {
         let name = c.get_property(false, id, title, utf8, 0, 256)?.reply().map(|p| String::from_utf8_lossy(&p.value).into_owned()).unwrap_or_default();
         let (Ok(g), Ok(p)) = (c.get_geometry(id)?.reply(), c.translate_coordinates(id, s.root, 0, 0)?.reply()) else { continue };
         let area = Area { x: p.dst_x as i32, y: p.dst_y as i32, w: g.width as i32, h: g.height as i32 }.intersect(full);
-        if !name.is_empty() && name != "Zipreel" && area.w > 60 && area.h > 60 {
+        if !name.is_empty() && name != "Zigframe" && area.w > 60 && area.h > 60 {
             t.windows.push(Window { title: name, area });
         }
     }
@@ -160,7 +160,7 @@ fn x11_open(want: Area, fps: u32, cursor: Cursor) -> Result<X11, Box<dyn std::er
     let wall = c.intern_atom(false, b"_XROOTPMAP_ID")?.reply()?.atom;
     let clean = bar_hidden() && c.composite_query_version(0, 4)?.reply().is_ok();
     // A pointer that is drawn into the picture moves without changing the screen.
-    let watch = if cursor || std::env::var_os("ZIPREEL_GRAB").is_some_and(|v| v == "always") { None } else { watch(&c, root).ok() };
+    let watch = if cursor || std::env::var_os("ZIGFRAME_GRAB").is_some_and(|v| v == "always") { None } else { watch(&c, root).ok() };
     Ok(X11 { c, root, a, cursor, seg, cur: 0, pacer: Pacer::new(fps), watch, stale: [(0, a.h as u16); SEGS], look: Default::default(), wall, clean })
 }
 fn watch(c: &RustConnection, root: u32) -> Result<(u32, u32), Box<dyn std::error::Error>> {

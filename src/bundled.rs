@@ -43,7 +43,7 @@ pub fn load() {
             }
             let p = CString::new(format!("/proc/self/fd/{fd}")).unwrap();
             if libc::dlopen(p.as_ptr(), libc::RTLD_NOW | libc::RTLD_GLOBAL).is_null() {
-                eprintln!("zipreel: could not load {name}");
+                eprintln!("zigframe: could not load {name}");
             }
         }
     }

@@ -20,7 +20,7 @@ impl Default for Notes {
     }
 }
 fn file() -> Option<PathBuf> {
-    Some(dirs::config_dir()?.join("zipreel").join("notes.json"))
+    Some(crate::names::config()?.join("notes.json"))
 }
 struct View {
     n: Notes,
@@ -33,9 +33,9 @@ struct View {
 
 pub fn run() -> Res<()> {
     let n: Notes = file().and_then(|f| std::fs::read(f).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-    let vp = egui::ViewportBuilder::default().with_title("Zipreel notes").with_app_id("zipreel").with_inner_size(n.window).with_min_inner_size([300.0, 160.0]).with_always_on_top();
+    let vp = egui::ViewportBuilder::default().with_title("Zigframe notes").with_app_id("zigframe").with_inner_size(n.window).with_min_inner_size([300.0, 160.0]).with_always_on_top();
     let o = eframe::NativeOptions { viewport: vp, renderer: eframe::Renderer::Glow, ..Default::default() };
-    eframe::run_native("Zipreel notes", o, Box::new(move |cc| {
+    eframe::run_native("Zigframe notes", o, Box::new(move |cc| {
         theme::apply(&cc.egui_ctx);
         Ok(Box::new(View { saved: n.clone(), n, changed: Instant::now(), roll: false, at: 0.0, hidden: false }))
     }))

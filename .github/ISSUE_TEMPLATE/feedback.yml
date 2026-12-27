@@ -1,5 +1,5 @@
 name: Tell me what you think
-description: You tried Zipreel. What worked, and what got in your way?
+description: You tried Zigframe. What worked, and what got in your way?
 body:
   - type: input
     id: use

@@ -6,7 +6,7 @@ use egui::{Color32, Rect, RichText, TextStyle as Ts, Ui, pos2, vec2};
 
 /// The user's own backgrounds, kept with the app so that every video can use them.
 pub(super) fn picture_dir() -> Option<PathBuf> {
-    Some(dirs::config_dir()?.join("zipreel").join("backgrounds"))
+    Some(crate::names::config()?.join("backgrounds"))
 }
 const PICTURES: [&str; 5] = ["png", "jpg", "jpeg", "webp", "bmp"];
 pub(super) fn own_pictures() -> Vec<PathBuf> {
@@ -614,7 +614,7 @@ impl App {
             }
             ThemeAct::Give(n) => {
                 return self.job("Choosing a place", move |_| {
-                    let f = rfd::FileDialog::new().add_filter("Zipreel theme", &[styles::PARCEL]).set_file_name(format!("{n}.{}", styles::PARCEL)).save_file();
+                    let f = rfd::FileDialog::new().add_filter("Zigframe theme", &[styles::PARCEL]).set_file_name(format!("{n}.{}", styles::PARCEL)).save_file();
                     let said = match f {
                         Some(f) => {
                             let f = if f.extension().is_none() { f.with_extension(styles::PARCEL) } else { f };
@@ -628,7 +628,7 @@ impl App {
             }
             ThemeAct::Take => {
                 return self.job("Choosing a theme", move |_| {
-                    let f = rfd::FileDialog::new().add_filter("Zipreel theme", &[styles::PARCEL]).pick_file();
+                    let f = rfd::FileDialog::new().add_filter("Zigframe theme", &[styles::PARCEL, styles::OLD_PARCEL]).pick_file();
                     Ok(Box::new(move |app: &mut App| f.into_iter().for_each(|f| app.take_theme(&f))))
                 });
             }

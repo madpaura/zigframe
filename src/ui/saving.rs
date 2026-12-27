@@ -13,8 +13,10 @@ pub(super) enum Then {
     Quit,
 }
 /// Where edits wait until they are saved.
-pub(super) fn draft(file: &Path) -> PathBuf {
-    file.with_extension("zipreel.unsaved")
+pub(crate) fn draft(file: &Path) -> PathBuf {
+    let mut f = file.as_os_str().to_owned();
+    f.push(".unsaved");
+    f.into()
 }
 
 impl Doc {

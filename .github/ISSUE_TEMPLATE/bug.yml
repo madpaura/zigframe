@@ -18,7 +18,7 @@ body:
   - type: input
     id: version
     attributes:
-      label: Zipreel version
+      label: Zigframe version
       description: Shown in Settings
       placeholder: 0.6.0
     validations:
@@ -35,5 +35,5 @@ body:
     id: devices
     attributes:
       label: Graphics card and encoders
-      description: For recording or export problems on Linux. Run `zipreel devices` in a terminal and paste what it prints.
+      description: For recording or export problems on Linux. Run `zigframe devices` in a terminal and paste what it prints.
       render: text

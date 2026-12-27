@@ -394,7 +394,7 @@ pub fn working_gpu_encoders() -> Vec<Codec> {
 }
 
 pub fn check_encoder(c: &Codec) -> bool {
-    let path = std::env::temp_dir().join(format!("zipreel-check-{}-{}.mkv", std::process::id(), c.name));
+    let path = std::env::temp_dir().join(format!("zigframe-check-{}-{}.mkv", std::process::id(), c.name));
     let ok = (|| -> Res<bool> {
         let (w, h) = (1280, 720);
         let mut e = Encoder::open(&path, &EncOpts { w, h, fps: 30, realtime: true, crf: 17, effort: 0, bitrate: None, audio: None, codec: c })?;

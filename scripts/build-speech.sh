@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds the speech recogniser (whisper.cpp) and its model. usage: build-speech.sh linux|windows
-# The recogniser is built twice, for any 64-bit PC and for PCs with AVX2, and Zipreel picks one at run time.
+# The recogniser is built twice, for any 64-bit PC and for PCs with AVX2, and Zigframe picks one at run time.
 # All names in the AVX2 copy get a prefix, so the linker cannot mix the two.
 set -euo pipefail
 T=${1:?linux or windows}

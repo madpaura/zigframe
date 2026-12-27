@@ -343,7 +343,7 @@ const BYTE: Fmt = Fmt::R8Unorm;
 
 /// Software that only pretends to be a graphics card is slower than our own code. Tests may ask for it.
 pub fn pretend_allowed() -> bool {
-    std::env::var_os("ZIPREEL_GPU").is_some_and(|v| v == "software")
+    std::env::var_os("ZIGFRAME_GPU").is_some_and(|v| v == "software")
 }
 
 /// Every card that may do, the strongest first.
@@ -394,7 +394,7 @@ impl Gpu {
         let (b1, b2) = (bad.clone(), bad.clone());
         dev.on_uncaptured_error(Arc::new(move |e: wgpu::Error| {
             if !b1.swap(true, Relaxed) {
-                eprintln!("zipreel: graphics card: {e}");
+                eprintln!("zigframe: graphics card: {e}");
             }
         }));
         dev.set_device_lost_callback(move |_, _| b2.store(true, Relaxed));

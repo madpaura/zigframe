@@ -27,7 +27,7 @@ const fn skin(accent: Rgb, back: Rgb, panel: Rgb, text: Rgb) -> Skin {
     Skin { accent, back, panel, text, round: 7.0, scale: 1.0 }
 }
 pub static SKINS: [(&str, Skin); 8] = [
-    ("Zipreel", skin([255, 92, 66], [14, 15, 19], [22, 24, 30], [236, 237, 242])),
+    ("Zigframe", skin([255, 92, 66], [14, 15, 19], [22, 24, 30], [236, 237, 242])),
     ("Midnight", skin([99, 132, 255], [10, 13, 24], [17, 22, 38], [230, 235, 250])),
     ("Graphite", skin([64, 156, 255], [24, 24, 26], [36, 36, 39], [240, 240, 242])),
     ("Forest", skin([46, 190, 124], [12, 18, 16], [20, 29, 26], [228, 240, 234])),

@@ -118,7 +118,7 @@ pub trait Screen: Send {
     fn missed(&self) -> u64 {
         0
     }
-    /// How reading the screen went, for `zipreel record`.
+    /// How reading the screen went, for `zigframe record`.
     fn report(&self) -> String {
         String::new()
     }

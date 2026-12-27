@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
-  <mime-type type="application/x-zipreel">
-    <comment>Zipreel project</comment>
+  <mime-type type="application/x-zigframe">
+    <comment>Zigframe project</comment>
+    <glob pattern="*.zigframe"/>
     <glob pattern="*.zipreel"/>
   </mime-type>
 </mime-info>

@@ -1,19 +1,19 @@
-# <picture><source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg"><img src="assets/logo.svg" alt="Zipreel" height="72"></picture>
+# <picture><source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg"><img src="assets/logo.svg" alt="Zigframe" height="72"></picture>
 
 **Record your screen, edit it and export it for YouTube, all in one app.**
 Runs on Windows and Linux laptops. One download, nothing else to install.
 
 [**Download**](https://github.com/madpaura/zipreel/releases/latest) · [What it does](#what-it-does) · [Install](#install) · [All features](#record) · [Keys](#keys)
 
-![The Zipreel editor: a screen recording with a camera circle and captions on a moving violet background, tools and timeline below](docs/editor.webp)
+![The Zigframe editor: a screen recording with a camera circle and captions on a moving violet background, tools and timeline below](docs/editor.webp)
 
-<!-- Video 1: put the cursor on the empty line below and drop zipreel-tour.mp4 -->
+<!-- Video 1: put the cursor on the empty line below and drop zigframe-tour.mp4 -->
 
 
 https://github.com/user-attachments/assets/eeb8d030-deac-43db-8e77-ce800b5723ad
 
 
-<!-- Video 2: put the cursor on the empty line below and drop zipreel-how-to.mp4 -->
+<!-- Video 2: put the cursor on the empty line below and drop zigframe-how-to.mp4 -->
 
 
 https://github.com/user-attachments/assets/61edcb59-68ba-445d-ad69-92e27cb1c90e
@@ -30,7 +30,7 @@ computer sound are kept apart, so you can change each of them later.
 
 ### Zoom where the action is
 
-Zipreel remembers your mouse. It can zoom in on every click, or glide after the pointer all the time.
+Zigframe remembers your mouse. It can zoom in on every click, or glide after the pointer all the time.
 
 ![The picture zooms in and follows the mouse across a chart](docs/zoom.webp)
 
@@ -75,18 +75,20 @@ A theme sets the background, frame, camera, pointer, captions and sound with one
 
 Get the files from the [latest release](https://github.com/madpaura/zipreel/releases/latest).
 
-**Windows 10 and 11:** unzip `Zipreel-…-windows-setup.zip` and run what is inside. It needs no administrator rights.
+**Windows 10 and 11:** unzip `Zigframe-…-windows-setup.zip` and run what is inside. It needs no administrator rights.
 `…-windows-portable.zip` holds the same app without an installer.
 The files are not code-signed, so SmartScreen shows a warning the first time: choose *More info*, then *Run anyway*.
 
-**Ubuntu 22.04+, Debian 12+:** `sudo apt install ./zipreel_…_amd64.deb`
+**Ubuntu 22.04+, Debian 12+:** `sudo apt install ./zigframe_…_amd64.deb`
 
-**Other Linux (glibc 2.35 or newer):** `chmod +x Zipreel-…-linux-x86_64`, then run it.
-`./Zipreel-…-linux-x86_64 install` adds it to your app menu.
+**Other Linux (glibc 2.35 or newer):** `chmod +x Zigframe-…-linux-x86_64`, then run it.
+`./Zigframe-…-linux-x86_64 install` adds it to your app menu.
+
+Zigframe was called Zipreel up to version 0.6. Your old projects, themes and settings open as before.
 
 ## Record
 
-When a recording starts, Zipreel shrinks to a small bar at the top of the screen: microphone, pause, stop, draw, chapter,
+When a recording starts, Zigframe shrinks to a small bar at the top of the screen: microphone, pause, stop, draw, chapter,
 notes, start again and delete. Drag it anywhere, or fold it up. It is left out of the video on Windows and on Linux desktops
 with X11 and window effects. Elsewhere it steps aside while it would be in the picture, unless you choose *Always show the control bar*.
 Stopping opens the recording in the editor.
@@ -103,9 +105,9 @@ Stopping opens the recording in the editor.
 
 On Wayland, clicks are private to each app, so *Zoom on clicks* needs X11 or Windows; following the mouse works
 on GNOME and KDE. The desktop shows its own dialog to pick the screen. Wayland does not let apps claim global
-shortcuts, so bind `zipreel toggle`, `zipreel pause` and `zipreel draw` to keys in your desktop settings.
+shortcuts, so bind `zigframe toggle`, `zigframe pause` and `zigframe draw` to keys in your desktop settings.
 
-If the app or the computer goes down while recording, the take is under *Your videos* the next time you open Zipreel.
+If the app or the computer goes down while recording, the take is under *Your videos* the next time you open Zigframe.
 
 ## Edit
 
@@ -155,7 +157,7 @@ If the app or the computer goes down while recording, the take is under *Your vi
 
 ### Saving
 
-Zipreel asks before it closes a project you have not saved. Your edits are also written down as you go, so nothing is lost if the
+Zigframe asks before it closes a project you have not saved. Your edits are also written down as you go, so nothing is lost if the
 computer stops: the project is marked *Not saved* under *Your videos* and opens where you left it.
 
 ### Colours of the app
@@ -171,7 +173,7 @@ Several exports can wait in line, and you can keep editing meanwhile. Export the
 
 ## Graphics card
 
-The first time it starts, Zipreel tries your graphics card in a separate process: it draws the same test pictures on the
+The first time it starts, Zigframe tries your graphics card in a separate process: it draws the same test pictures on the
 card and on the processor, and compares the looks and the speed. A card that passes draws all effects, in the preview and in
 the export, and its video encoder is used when that passes its own test. If there is no card, the driver is broken, or the
 processor is faster, the processor does the work, and it takes over if the card fails later. The result is the same
@@ -179,15 +181,15 @@ either way.
 
 At the start of an export both sides draw some frames in turn, and the faster one does the rest.
 
-Intel and AMD cards on Linux need a video driver to encode: `sudo apt install va-driver-all`. The state is shown in *Settings*, where you can also switch it off. `zipreel devices` prints it, `export --cpu` does
-one export without the card, and the environment variable `ZIPREEL_GPU=off` keeps Zipreel away from it. Vulkan is used on Linux, Vulkan or
+Intel and AMD cards on Linux need a video driver to encode: `sudo apt install va-driver-all`. The state is shown in *Settings*, where you can also switch it off. `zigframe devices` prints it, `export --cpu` does
+one export without the card, and the environment variable `ZIGFRAME_GPU=off` keeps Zigframe away from it. Vulkan is used on Linux, Vulkan or
 Direct3D 12 on Windows. Finding a speaker's outline, for removing what is behind you, always runs on the processor.
 
 ## Build it yourself
 
 ```sh
 # Linux binary, in a container with an old glibc so it runs on many systems
-docker build -t zipreel-linux - < scripts/linux.Dockerfile
+docker build -t zigframe-linux - < scripts/linux.Dockerfile
 #   inside it: scripts/build-deps.sh linux && scripts/build.sh linux
 
 # Windows binary, from Linux with mingw-w64, nasm and meson installed
@@ -202,7 +204,7 @@ writes takes, `src/render.rs` draws a frame for both the preview and the export
 
 ## Feedback
 
-Zipreel is new. It has been tested on a real Linux laptop with X11, and on Windows only in a simulation so far, so reports
+Zigframe is new. It has been tested on a real Linux laptop with X11, and on Windows only in a simulation so far, so reports
 from Windows and Wayland help the most.
 
 - [Tell me what you think](https://github.com/madpaura/zipreel/issues/new?template=feedback.yml), also if you stopped using it
@@ -210,7 +212,7 @@ from Windows and Wayland help the most.
 
 ## How it is made
 
-I decide what Zipreel does and try it out. Most of the code is written by Claude, an AI model, and the commits say so.
+I decide what Zigframe does and try it out. Most of the code is written by Claude, an AI model, and the commits say so.
 
 ## Licence
 

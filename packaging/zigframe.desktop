@@ -1,10 +1,10 @@
 [Desktop Entry]
 Type=Application
-Name=Zipreel
+Name=Zigframe
 Comment=Record your screen and edit videos
-Exec=zipreel %f
-Icon=zipreel
+Exec=zigframe %f
+Icon=zigframe
 Terminal=false
 Categories=AudioVideo;Video;Recorder;AudioVideoEditing;
-MimeType=application/x-zipreel;
-StartupWMClass=zipreel
+MimeType=application/x-zigframe;
+StartupWMClass=zigframe

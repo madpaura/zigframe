@@ -26,7 +26,7 @@ pub struct Style {
 pub const READY: [&str; 20] = ["Clean", "Release notes", "Tutorial", "Product demo", "Keynote", "Aurora", "Sunset", "Studio", "Terminal", "Paper", "Bold", "Shorts", "Launch", "Silk", "Code class", "Night drive", "Playful", "Calm sea", "Soft launch", "Deep violet"];
 
 pub fn dir() -> Option<PathBuf> {
-    Some(dirs::config_dir()?.join("zipreel").join("styles"))
+    Some(crate::names::config()?.join("styles"))
 }
 /// The names of the user's own styles.
 pub fn list(dir: &Path) -> Vec<String> {
@@ -67,14 +67,20 @@ pub fn rename(dir: &Path, old: &str, new: &str) -> Res<()> {
 /// A theme in one file, to give away: the style and the pictures it uses.
 #[derive(Serialize, Deserialize)]
 struct Parcel {
-    zipreel_theme: u32,
+    #[serde(alias = "zipreel_theme")]
+    zigframe_theme: u32,
     name: String,
     style: Style,
     /// File name and content, in base 64.
     files: Vec<(String, String)>,
 }
 /// The ending of such a file.
-pub const PARCEL: &str = "zipreeltheme";
+pub const PARCEL: &str = "zigframetheme";
+/// The same from before the app got its present name.
+pub const OLD_PARCEL: &str = "zipreeltheme";
+pub fn is_parcel(f: &Path) -> bool {
+    f.extension().is_some_and(|e| e == PARCEL || e == OLD_PARCEL)
+}
 pub fn pack(dir: &Path, name: &str, to: &Path) -> Res<()> {
     let mut style = load(dir, name)?;
     let (mut files, mut bad) = (vec![], None);
@@ -89,14 +95,14 @@ pub fn pack(dir: &Path, name: &str, to: &Path) -> Res<()> {
     if let Some(e) = bad {
         return Err(e);
     }
-    let p = Parcel { zipreel_theme: 1, name: name.into(), style, files };
+    let p = Parcel { zigframe_theme: 1, name: name.into(), style, files };
     std::fs::write(to, serde_json::to_vec(&p).unwrap()).map_err(|e| format!("cannot save the theme: {e}"))
 }
 /// Adds a theme from such a file and returns its name.
 pub fn unpack(dir: &Path, from: &Path) -> Res<String> {
     let b = std::fs::read(from).map_err(|e| format!("cannot open the theme: {e}"))?;
-    let p: Parcel = serde_json::from_slice(&b).map_err(|_| "this is not a Zipreel theme".to_string())?;
-    let tmp = std::env::temp_dir().join(format!("zipreel-theme-{}", std::process::id()));
+    let p: Parcel = serde_json::from_slice(&b).map_err(|_| "this is not a Zigframe theme".to_string())?;
+    let tmp = std::env::temp_dir().join(format!("zigframe-theme-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
     std::fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
     // The file comes from someone else: only plain names of pictures count, inside our own folder.
@@ -389,7 +395,7 @@ mod tests {
     use super::*;
     #[test]
     fn a_style_travels() {
-        let dir = std::env::temp_dir().join(format!("zipreel-styles-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("zigframe-styles-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let logo = dir.join("logo.png");
         std::fs::write(&logo, b"picture").unwrap();
@@ -418,12 +424,16 @@ mod tests {
         }
         assert!(READY.iter().all(|n| load(&dir, n).is_ok()));
         // Given away in one file and taken in again under a free name.
-        let f = dir.join("mine.zipreeltheme");
+        let f = dir.join("mine.zigframetheme");
         pack(&dir, "Mine", &f).unwrap();
         assert_eq!(unpack(&dir, &f).unwrap(), "Mine 2");
         let t = load(&dir, "Mine 2").unwrap();
         let Kind::Image { path, .. } = &t.items[0].kind else { panic!() };
         assert_eq!((t.look.padding, std::fs::read(path).unwrap()), (0.1, b"picture".to_vec()));
+        // So can one from before the app got its present name.
+        let old = dir.join("old.zipreeltheme");
+        std::fs::write(&old, std::fs::read_to_string(&f).unwrap().replace("zigframe_theme", "zipreel_theme")).unwrap();
+        assert!(is_parcel(&old) && unpack(&dir, &old).is_ok());
         // A file that points outside itself is refused.
         let evil = std::fs::read_to_string(&f).unwrap().replace("\"1.png\"", "\"../../x.png\"");
         std::fs::write(&f, evil).unwrap();

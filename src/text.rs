@@ -84,7 +84,7 @@ impl Sprite {
     }
 }
 
-/// Ready to use in every copy of Zipreel.
+/// Ready to use in every copy of Zigframe.
 pub const FONTS: [&str; 7] = ["Inter", "Poppins", "Anton", "Bebas Neue", "Playfair Display", "Caveat", "JetBrains Mono"];
 
 /// How to write something.

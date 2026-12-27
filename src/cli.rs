@@ -22,7 +22,7 @@ pub fn run(args: &[String]) -> Option<i32> {
         "bench-render" => bench_render(&args[1..]),
         "bench-play" => bench_play(&args[1..]),
         "follow-blurs" => (|| {
-            let file = PathBuf::from(args.get(1).ok_or("usage: zipreel follow-blurs PROJECT")?);
+            let file = PathBuf::from(args.get(1).ok_or("usage: zigframe follow-blurs PROJECT")?);
             let mut p = Project::load(&file)?;
             for i in 0..p.overlays.len() {
                 if matches!(p.overlays[i].kind, Kind::Blur { .. }) {
@@ -35,7 +35,7 @@ pub fn run(args: &[String]) -> Option<i32> {
         })(),
         "dry" => match &args[1..] {
             [i, o] => crate::sounds::dry(Path::new(i), Path::new(o)),
-            _ => Err("usage: zipreel dry IN.wav OUT.wav".into()),
+            _ => Err("usage: zigframe dry IN.wav OUT.wav".into()),
         },
         "captions" => captions(&args[1..]),
         "listen" => listen(&args[1..]),
@@ -46,11 +46,11 @@ pub fn run(args: &[String]) -> Option<i32> {
         #[cfg(target_os = "linux")]
         "install" => install(),
         "--version" | "-V" => {
-            println!("zipreel {}", env!("CARGO_PKG_VERSION"));
+            println!("zigframe {}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
         "--help" | "-h" | "help" => {
-            println!("zipreel [project or video]        open the app\nzipreel toggle | pause | draw     start or stop, pause, or draw on the picture in the running app (bind these to a desktop shortcut)\nzipreel install                   add Zipreel to your app menu (Linux)\nzipreel devices                   list screens, cameras, microphones and encoders\nzipreel record --seconds N [--out DIR] [--fps 30|60] [--region X,Y,W,H] [--mic] [--system] [--camera | --cameras N] [--keys] [--cpu]\nzipreel new PROJECT FILE|RECORDING...   start a project from files\nzipreel export PROJECT OUT.mp4 [--height 1080] [--fps N] [--quality 0-100] [--effort 0-2] [--max-mb N] [--format h264|hevc|av1] [--from S] [--to S] [--srt] [--cpu]\nzipreel zoom-clicks PROJECT [SCALE]     zoom in wherever the mouse was clicked\nzipreel captions PROJECT OUT.srt [--lang en] [--translate]   write down the words and save subtitles\nzipreel follow-blurs PROJECT   keep every blur on what it covers\nzipreel still PROJECT SECONDS OUT.png");
+            println!("zigframe [project or video]        open the app\nzigframe toggle | pause | draw     start or stop, pause, or draw on the picture in the running app (bind these to a desktop shortcut)\nzigframe install                   add Zigframe to your app menu (Linux)\nzigframe devices                   list screens, cameras, microphones and encoders\nzigframe record --seconds N [--out DIR] [--fps 30|60] [--region X,Y,W,H] [--mic] [--system] [--camera | --cameras N] [--keys] [--cpu]\nzigframe new PROJECT FILE|RECORDING...   start a project from files\nzigframe export PROJECT OUT.mp4 [--height 1080] [--fps N] [--quality 0-100] [--effort 0-2] [--max-mb N] [--format h264|hevc|av1] [--from S] [--to S] [--srt] [--cpu]\nzigframe zoom-clicks PROJECT [SCALE]     zoom in wherever the mouse was clicked\nzigframe captions PROJECT OUT.srt [--lang en] [--translate]   write down the words and save subtitles\nzigframe follow-blurs PROJECT   keep every blur on what it covers\nzigframe still PROJECT SECONDS OUT.png");
             Ok(())
         }
         _ => return None,
@@ -58,7 +58,7 @@ pub fn run(args: &[String]) -> Option<i32> {
     Some(match r {
         Ok(()) => 0,
         Err(e) => {
-            eprintln!("zipreel: {e}");
+            eprintln!("zigframe: {e}");
             1
         }
     })
@@ -71,18 +71,18 @@ fn install() -> media::Res<()> {
     let e = |e: std::io::Error| format!("could not install: {e}");
     let bin = dirs::executable_dir().ok_or("no home folder")?;
     let data = dirs::data_dir().ok_or("no home folder")?;
-    let to = bin.join("zipreel");
+    let to = bin.join("zigframe");
     let me = std::env::current_exe().map_err(e)?;
     std::fs::create_dir_all(&bin).map_err(e)?;
     if me != to {
         // Write beside it and rename, so an open copy of the app is not disturbed.
-        let tmp = bin.join(".zipreel.new");
+        let tmp = bin.join(".zigframe.new");
         std::fs::copy(&me, &tmp).map_err(e)?;
         std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755)).map_err(e)?;
         std::fs::rename(&tmp, &to).map_err(e)?;
     }
-    let entry = include_str!("../packaging/zipreel.desktop").replace("Exec=zipreel", &format!("Exec=\"{}\"", to.display()));
-    for (path, body) in [("applications/zipreel.desktop", entry.as_bytes()), ("mime/packages/zipreel.xml", include_bytes!("../packaging/zipreel-mime.xml"))] {
+    let entry = include_str!("../packaging/zigframe.desktop").replace("Exec=zigframe", &format!("Exec=\"{}\"", to.display()));
+    for (path, body) in [("applications/zigframe.desktop", entry.as_bytes()), ("mime/packages/zigframe.xml", include_bytes!("../packaging/zigframe-mime.xml"))] {
         let f = data.join(path);
         std::fs::create_dir_all(f.parent().unwrap()).map_err(e)?;
         std::fs::write(f, body).map_err(e)?;
@@ -91,12 +91,20 @@ fn install() -> media::Res<()> {
     for (n, body) in icons {
         let d = data.join(format!("icons/hicolor/{n}x{n}/apps"));
         std::fs::create_dir_all(&d).map_err(e)?;
-        std::fs::write(d.join("zipreel.png"), body).map_err(e)?;
+        std::fs::write(d.join("zigframe.png"), body).map_err(e)?;
+    }
+    // The app was called Zipreel up to 0.6. Its menu entry goes; its command leads here, for shortcuts that use it.
+    for f in ["applications/zipreel.desktop", "mime/packages/zipreel.xml"] {
+        let _ = std::fs::remove_file(data.join(f));
+    }
+    let old = bin.join("zipreel");
+    if old.exists() && std::fs::remove_file(&old).is_ok() {
+        let _ = std::os::unix::fs::symlink(&to, &old);
     }
     for (cmd, dir) in [("update-mime-database", "mime"), ("update-desktop-database", "applications")] {
         let _ = std::process::Command::new(cmd).arg(data.join(dir)).output();
     }
-    println!("Installed. Zipreel is now in your app menu.");
+    println!("Installed. Zigframe is now in your app menu.");
     Ok(())
 }
 
@@ -178,7 +186,7 @@ fn record(args: &[String]) -> media::Res<()> {
 }
 
 fn new(args: &[String]) -> media::Res<()> {
-    let [file, inputs @ ..] = args else { return Err("usage: zipreel new PROJECT FILE...".into()) };
+    let [file, inputs @ ..] = args else { return Err("usage: zigframe new PROJECT FILE...".into()) };
     let file = std::path::absolute(file).map_err(|e| e.to_string())?;
     let mut p = Project::new(&file.file_stem().unwrap_or_default().to_string_lossy());
     for i in inputs {
@@ -209,7 +217,7 @@ fn new(args: &[String]) -> media::Res<()> {
 }
 
 fn export(args: &[String]) -> media::Res<()> {
-    let [file, out, ..] = args else { return Err("usage: zipreel export PROJECT OUT.mp4".into()) };
+    let [file, out, ..] = args else { return Err("usage: zigframe export PROJECT OUT.mp4".into()) };
     let p = Project::load(PathBuf::from(file).as_path())?;
     let num = |n: &str, d: usize| opt(args, n).and_then(|s| s.parse().ok()).unwrap_or(d);
     let format = match opt(args, "--format") {
@@ -238,7 +246,7 @@ fn export(args: &[String]) -> media::Res<()> {
 }
 
 fn zoom_clicks(args: &[String]) -> media::Res<()> {
-    let file = PathBuf::from(args.first().ok_or("usage: zipreel zoom-clicks PROJECT [SCALE]")?);
+    let file = PathBuf::from(args.first().ok_or("usage: zigframe zoom-clicks PROJECT [SCALE]")?);
     let mut p = Project::load(&file)?;
     let n = p.zoom_on_clicks(0..p.clips.len(), args.get(1).and_then(|s| s.parse().ok()).unwrap_or(1.8));
     println!("{n} zooms added");
@@ -264,7 +272,7 @@ fn bench_render(args: &[String]) -> media::Res<()> {
 }
 
 fn captions(args: &[String]) -> media::Res<()> {
-    let [file, out, ..] = args else { return Err("usage: zipreel captions PROJECT OUT.srt [--lang en] [--translate]".into()) };
+    let [file, out, ..] = args else { return Err("usage: zigframe captions PROJECT OUT.srt [--lang en] [--translate]".into()) };
     let file = PathBuf::from(file);
     let mut p = Project::load(&file)?;
     // Music has no words worth writing down.
@@ -285,7 +293,7 @@ fn captions(args: &[String]) -> media::Res<()> {
 /// How alike and how fast the graphics card and the processor draw a project.
 fn bench_gpu(args: &[String]) -> media::Res<()> {
     use crate::render::Renderer;
-    let [file, rest @ ..] = args else { return Err("usage: zipreel bench-gpu PROJECT [HEIGHT] [OUT]".into()) };
+    let [file, rest @ ..] = args else { return Err("usage: zigframe bench-gpu PROJECT [HEIGHT] [OUT]".into()) };
     let p = Project::load(Path::new(file))?;
     let h: usize = rest.first().and_then(|v| v.parse().ok()).unwrap_or(1080);
     let w = (h as f64 * p.aspect.ratio()) as usize & !1;
@@ -325,7 +333,7 @@ fn bench_gpu(args: &[String]) -> media::Res<()> {
 
 /// Prints the words spoken in a 48 kHz stereo sound file.
 fn listen(args: &[String]) -> media::Res<()> {
-    let f = PathBuf::from(args.first().ok_or("usage: zipreel listen SOUND.wav [--lang en] [--translate] [--model FILE]")?);
+    let f = PathBuf::from(args.first().ok_or("usage: zigframe listen SOUND.wav [--lang en] [--translate] [--model FILE]")?);
     let t = std::time::Instant::now();
     let ask = crate::speech::Ask { sound: &f, lang: opt(args, "--lang").unwrap_or("auto"), translate: has(args, "--translate"), model: opt(args, "--model").map(PathBuf::from) };
     let r = crate::speech::listen(&ask, &Default::default(), &|_| ())?;
@@ -337,19 +345,19 @@ fn listen(args: &[String]) -> media::Res<()> {
 }
 
 fn still(args: &[String]) -> media::Res<()> {
-    let [file, t, out, ..] = args else { return Err("usage: zipreel still PROJECT SECONDS OUT.png".into()) };
+    let [file, t, out, ..] = args else { return Err("usage: zigframe still PROJECT SECONDS OUT.png".into()) };
     let p = Project::load(PathBuf::from(file).as_path())?;
     export::still(&p, t.parse().map_err(|_| "bad time")?, p.aspect.size(1080), PathBuf::from(out).as_path())
 }
 
 #[cfg(target_os = "linux")]
 fn remote_path() -> PathBuf {
-    dirs::runtime_dir().unwrap_or_else(std::env::temp_dir).join("zipreel.sock")
+    dirs::runtime_dir().unwrap_or_else(std::env::temp_dir).join("zigframe.sock")
 }
 #[cfg(target_os = "linux")]
 fn send_remote(what: &str) -> media::Res<()> {
     use std::io::Write;
-    std::os::unix::net::UnixStream::connect(remote_path()).and_then(|mut s| s.write_all(what.as_bytes())).map_err(|_| "Zipreel is not running".into())
+    std::os::unix::net::UnixStream::connect(remote_path()).and_then(|mut s| s.write_all(what.as_bytes())).map_err(|_| "Zigframe is not running".into())
 }
 /// Lets a desktop shortcut control the running window.
 #[cfg(target_os = "linux")]
