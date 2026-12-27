@@ -47,21 +47,26 @@ screencapture -x out/window.png || true
 pkill -f Zigframe.app/Contents/MacOS || true
 
 # The app under the commands of a second one: start, pause for 4 s, go on, draw, stop. It gets settings of its own.
-# The pens must be on the screen, and the video must show the drawing without them.
+# A window that opens below the drawing must not be in the video, and neither must the pens (check-drawing.py).
 H=$PWD/out/home; C="$H/Library/Application Support/zigframe"; rm -rf "$H"; mkdir -p "$C"
 echo "{\"folder\":\"$H/videos\",\"mic\":false,\"system\":false,\"countdown\":false}" > "$C/settings.json"
 run must pause-without-app 10 pause && { echo "it should say that the app is not running"; bad=1; } || bad=$was
 HOME=$H "$Z" > out/driven.txt 2>&1 & app=$!; sleep 8
 run must toggle 10 toggle; sleep 5
 run must pause 10 pause; sleep 4; run must go-on 10 pause; sleep 1
+python3 scripts/check-drawing.py pink out/pink.png
 run must draw 10 draw; sleep 6
-screencapture -x out/pens.png
+open -a Preview out/pink.png; sleep 6
+screencapture -x out/drawing.png
 run must stop 10 toggle; sleep 6
-kill $app; wait $app 2>/dev/null; cat out/driven.txt
+kill $app; wait $app 2>/dev/null; cat out/driven.txt; sleep 1
+screencapture -x out/drawing-after.png; pkill -x Preview
 take=$(ls -d "$H"/videos/*/ | head -1); cat "$take"/*.json | head -c 600; echo
-run must pens-take 60 new out/pens.zigframe "$take"
-run must pens-still 60 still out/pens.zigframe 8 out/pens-video.png
-python3 scripts/find-pens.py out/pens.png out/pens-video.png || bad=1
+run must drawing-take 60 new out/drawing.zigframe "$take"
+# The last frames show the end of it.
+at=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["duration"] - 1.5)' "$take/recording.json")
+run must drawing-still 60 still out/drawing.zigframe "$at" out/drawing-video.png
+python3 scripts/check-drawing.py out/drawing.png out/drawing-video.png out/drawing-after.png || bad=1
 
 ls ~/Library/Logs/DiagnosticReports 2>/dev/null | grep -i zigframe && { cat ~/Library/Logs/DiagnosticReports/zigframe* | head -c 20000; bad=1; }
 exit $bad
