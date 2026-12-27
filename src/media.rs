@@ -53,8 +53,6 @@ unsafe extern "C" {
     fn zr_dec_at(d: *mut RawDec, t: f64, f: *mut ZrFrame) -> c_int;
     fn zr_dec_close(d: *mut RawDec);
     #[cfg(windows)]
-    fn zr_desktop_open(output: c_int, fps: c_int, x: c_int, y: c_int, w: c_int, h: c_int, cursor: c_int, err: *mut c_char, n: c_int) -> *mut RawDec;
-    #[cfg(windows)]
     fn zr_list_devices(fmt: *const c_char, out: *mut c_char, n: c_int) -> c_int;
     fn zr_enc_open(path: *const c_char, o: *const ZrEncOpts, err: *mut c_char, n: c_int) -> *mut RawEnc;
     fn zr_enc_video(e: *mut RawEnc, data: *const *const u8, stride: *const c_int, pts: i64) -> c_int;
@@ -192,7 +190,7 @@ impl View<'_> {
         o
     }
 }
-#[cfg_attr(not(windows), allow(dead_code))]
+#[allow(dead_code)]
 pub enum Picture<'a> {
     Yuv(View<'a>),
     Bgra { w: usize, h: usize, data: &'a [u8], stride: usize },
@@ -214,13 +212,6 @@ impl Decoder {
         let p = |x: &Option<CString>| x.as_ref().map_or(std::ptr::null(), |s| s.as_ptr());
         let d = unsafe { zr_dec_open(url.as_ptr(), p(&f), p(&o), threads, &mut i, e.0.as_mut_ptr(), 256) };
         if d.is_null() { Err(e.msg()) } else { Ok((Decoder(d), i.into())) }
-    }
-    #[cfg(windows)]
-    pub fn desktop(output: i32, fps: u32, r: [i32; 4], cursor: bool) -> Res<Self> {
-        init();
-        let mut e = ErrBuf::new();
-        let d = unsafe { zr_desktop_open(output, fps as c_int, r[0], r[1], r[2], r[3], cursor as c_int, e.0.as_mut_ptr(), 256) };
-        if d.is_null() { Err(e.msg()) } else { Ok(Decoder(d)) }
     }
     fn wrap<'a>(&'a self, f: ZrFrame) -> Picture<'a> {
         let (w, h) = (f.width as usize, f.height as usize);

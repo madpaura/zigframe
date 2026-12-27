@@ -523,6 +523,7 @@ impl Recording {
             };
             *stats2.report.lock().unwrap() = src.report();
             if let Err(e) = &r {
+                crate::log::line(&format!("recording: {e}"));
                 *err2.lock().unwrap() = Some(e.clone());
             } else {
                 let _ = sink.tx.send((last, (clock2.now() * 1000.0) as i64));

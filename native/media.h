@@ -24,14 +24,11 @@ void zr_init(void);
 void zr_why(int code, char *out, int len);             // what went wrong last on this thread
 int  zr_probe(const char *path, ZrInfo *info, char *err, int errlen);
 
-// format/options are only for capture devices ("v4l2", "dshow", "gdigrab"); options is "k=v:k=v".
+// format/options are only for capture devices ("v4l2", "dshow"); options is "k=v:k=v".
 ZrDec *zr_dec_open(const char *url, const char *format, const char *options, int threads, ZrInfo *info, char *err, int errlen);
 int  zr_dec_next(ZrDec *d, ZrFrame *out);              // 1 frame, 0 end, <0 error
 int  zr_dec_at(ZrDec *d, double t, ZrFrame *out);      // frame visible at time t
 void zr_dec_close(ZrDec *d);
-
-// Windows desktop duplication (GPU capture).
-ZrDec *zr_desktop_open(int output, int fps, int x, int y, int w, int h, int cursor, char *err, int errlen);
 
 int zr_list_devices(const char *format, char *out, int outlen); // "V|A \t name \t description \n"
 

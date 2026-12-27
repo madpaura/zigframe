@@ -5,6 +5,12 @@ use egui::ViewportBuilder;
 
 pub type Res<T> = Result<T, String>;
 
+static SOFTWARE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The processor draws the window, so it is drawn anew less often and leaves time for the recording.
+pub fn software() -> bool {
+    SOFTWARE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 #[cfg(not(windows))]
 pub fn open<'a>(name: &str, vp: ViewportBuilder, app: impl Fn() -> AppCreator<'a>) -> Res<()> {
     eframe::run_native(name, NativeOptions { viewport: vp, renderer: Renderer::Glow, ..Default::default() }, app()).map_err(|e| format!("cannot open a window: {e}"))
@@ -54,7 +60,7 @@ mod direct {
         WAYS.iter().position(|w| w.1 == name).map_or(0, |i| (i + crashed as usize) % WAYS.len())
     }
 
-    fn pick(all: &[Adapter], on: Option<&wgpu::Surface<'_>>, software: bool) -> Result<Adapter, String> {
+    fn pick(all: &[Adapter], on: Option<&wgpu::Surface<'_>>, way: &str, software: bool) -> Result<Adapter, String> {
         let rank = |a: &Adapter| match a.get_info().device_type {
             // A window is little work: the card that is part of the processor saves the battery.
             DeviceType::IntegratedGpu => 0,
@@ -63,7 +69,10 @@ mod direct {
             _ => 2,
         };
         let fits = |a: &&Adapter| on.is_none_or(|s| a.is_surface_supported(s)) && (!software || rank(a) == 3);
-        all.iter().filter(fits).min_by_key(|a| rank(a)).cloned().ok_or_else(|| "Direct3D 12 is missing".into())
+        let best = all.iter().filter(fits).min_by_key(|a| rank(a)).cloned().ok_or("Direct3D 12 is missing")?;
+        SOFTWARE.store(rank(&best) == 3, Relaxed);
+        crate::log::line(&format!("window: {way} on {}", best.get_info().name));
+        Ok(best)
     }
 
     fn options(way: Way, vp: ViewportBuilder) -> NativeOptions {
@@ -77,7 +86,7 @@ mod direct {
         new.instance_descriptor.flags = wgpu::InstanceFlags::empty();
         // Only this kind can be see-through, which the recording bar needs for its round corners.
         new.instance_descriptor.backend_options.dx12.presentation_system = if way == Way::Direct3D { Dx12SwapchainKind::DxgiFromVisual } else { Dx12SwapchainKind::DxgiFromHwnd };
-        new.native_adapter_selector = Some(Arc::new(move |all, on| pick(all, on, way == Way::Software)));
+        new.native_adapter_selector = Some(Arc::new(move |all, on| pick(all, on, WAYS.iter().find(|w| w.0 == way).map_or("", |w| w.1), way == Way::Software)));
         o.wgpu_options = WgpuConfiguration { wgpu_setup: WgpuSetup::CreateNew(new), ..Default::default() };
         o
     }

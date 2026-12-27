@@ -1,6 +1,6 @@
+use super::desk::{Copy, Duplicate, Reader};
 use super::steady::{Opener, Steady};
 use super::*;
-use crate::media::{Decoder, Picture};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use ::windows::Win32::Foundation::{HWND, LPARAM, RECT};
@@ -89,8 +89,7 @@ pub fn targets() -> Targets {
 }
 
 struct Grab {
-    from: Steady<Decoder>,
-    prev: Vec<u8>,
+    from: Steady<Box<dyn Reader>>,
     /// Moves along when the screen gets another size.
     area: Arc<Mutex<Area>>,
     side: bool,
@@ -155,20 +154,7 @@ impl Screen for Grab {
         self.side.then(|| pointer_reader(self.area.clone()))
     }
     fn next(&mut self, f: &mut dyn FnMut(Shot)) -> Res<bool> {
-        let prev = &mut self.prev;
-        let got = self.from.read(|d| match d.next()? {
-            Some(Picture::Bgra { w, h, data, stride }) => {
-                if prev == data {
-                    return Ok(false);
-                }
-                prev.clear();
-                prev.extend_from_slice(data);
-                f(Shot { w, h, data, stride, rgb: false });
-                Ok(true)
-            }
-            Some(_) => Err("unexpected screen format".into()),
-            None => Err("screen capture ended".into()),
-        })?;
+        let got = self.from.read(|r| r.next(f))?;
         if self.from.gave_up_fast() {
             SLOW.store(true, Relaxed);
         }
@@ -189,46 +175,22 @@ fn place(want: Area, was: &[Monitor], now: &[Monitor]) -> Res<Area> {
     }
     Ok(a)
 }
-/// The GPU hands over the desktop image. Needs the area to sit on one display.
-fn duplicate(a: Area, monitors: &[Monitor], fps: u32, cursor: bool) -> Res<Decoder> {
-    let mut why = "the area is on more than one screen".to_string();
-    for m in monitors {
-        if let Some(o) = m.output.filter(|_| m.area.intersect(a) == a) {
-            let r = Decoder::desktop(o, fps, [a.x - m.area.x, a.y - m.area.y, a.w, a.h], cursor).and_then(|mut d| match d.next()? {
-                Some(Picture::Bgra { .. }) => Ok(()),
-                _ => Err("unexpected screen format".into()),
-            }.map(|()| d));
-            match r {
-                Ok(d) => return Ok(d),
-                Err(e) => why = e,
-            }
-        }
-    }
-    Err(why)
-}
-/// Copies the desktop the way every Windows can.
-fn copy(a: Area, fps: u32, cursor: bool) -> Res<Decoder> {
-    let o = format!("framerate={fps}:draw_mouse={}:offset_x={}:offset_y={}:video_size={}x{}", cursor as i32, a.x, a.y, a.w, a.h);
-    Ok(Decoder::device("gdigrab", "desktop", &o)?.0)
-}
-
 pub fn open(want: Area, monitors: &[Monitor], fps: u32, cursor: Cursor, _token: Option<String>, _save: &mut dyn FnMut(String)) -> Res<Box<dyn Screen>> {
-    let (side, cursor) = (cursor == Cursor::Separate, cursor == Cursor::Drawn);
     let area = Arc::new(Mutex::new(place(want, monitors, monitors)?));
-    let opener = |fast: bool| -> Opener<Decoder> {
+    let opener = |fast: bool| -> Opener<Box<dyn Reader>> {
         let (was, area, first) = (monitors.to_vec(), area.clone(), AtomicBool::new(true));
         Arc::new(move || {
             // Screens may have changed since the last time.
             let now = if first.swap(false, Relaxed) { was.clone() } else { targets().monitors };
             let a = place(want, &was, &now)?;
-            let d = if fast { duplicate(a, &now, fps, cursor) } else { copy(a, fps, cursor) }?;
+            let r: Box<dyn Reader> = if fast { Box::new(Duplicate::open(a, fps)?) } else { Box::new(Copy::open(a, fps)) };
             *area.lock().unwrap() = a;
-            Ok(d)
+            Ok(r)
         })
     };
     let slow = SLOW.load(Relaxed) || std::env::var_os("ZIGFRAME_GRAB").is_some_and(|v| v == "slow");
     let from = Steady::open((!slow).then(|| opener(true)), opener(false), crate::log::line)?;
-    Ok(Box::new(Grab { from, prev: vec![], area, side }))
+    Ok(Box::new(Grab { from, area, side: cursor == Cursor::Separate }))
 }
 
 pub fn cameras() -> Vec<(String, String)> {
@@ -256,28 +218,40 @@ mod tests {
         assert_eq!(place(Area { x: 900, y: 100, w: 400, h: 300 }, &was, &small), Ok(Area { x: 900, y: 100, w: 124, h: 300 }));
         assert!(place(was[1].area, &was, &small).is_err());
     }
+    fn whole() -> Area {
+        targets().monitors[0].area
+    }
+    #[test]
+    fn copying_survives_the_end_of_a_thread() {
+        // A recording opens the reader on one thread, which then ends, and reads on another.
+        let a = whole();
+        let mut r = std::thread::spawn(move || {
+            let mut r = Copy::open(a, 60);
+            assert_eq!(r.next(&mut |_| ()), Ok(true));
+            r
+        })
+        .join()
+        .unwrap();
+        assert_eq!(r.next(&mut |s| assert_eq!((s.w as i32, s.h as i32), (a.w, a.h))), Ok(true));
+    }
+    /// Ends after ten pictures.
+    struct Short(Copy, u32);
+    impl Reader for Short {
+        fn next(&mut self, f: &mut dyn FnMut(Shot)) -> Res<bool> {
+            self.1 = self.1.checked_sub(1).ok_or("access lost")?;
+            self.0.next(f)
+        }
+    }
     #[test]
     fn a_lost_screen_comes_back() {
-        // Every fast reader here is the slow one that ends after ten pictures.
-        let t = targets();
-        let (a, area) = (t.monitors[0].area, Arc::new(Mutex::new(t.monitors[0].area)));
-        let left = Arc::new(std::sync::atomic::AtomicI32::new(0));
-        let l = left.clone();
-        let fast: Opener<Decoder> = Arc::new(move || {
-            l.store(10, Relaxed);
-            copy(a, 30, false)
-        });
-        let from = Steady::open(Some(fast), Arc::new(move || copy(a, 30, false)), |s| println!("{s}")).unwrap();
-        let mut g = Grab { from, prev: vec![], area, side: true };
-        let (mut n, start) = (0, std::time::Instant::now());
-        while n < 60 && start.elapsed().as_secs() < 30 {
-            let on = !g.from.gave_up_fast();
-            if on && left.fetch_sub(1, Relaxed) <= 0 {
-                let _ = g.from.read(|_| Err::<(), _>("access lost".into()));
-            }
-            g.prev.clear();
+        let a = whole();
+        let from = Steady::open(Some(Arc::new(move || Ok(Box::new(Short(Copy::open(a, 30), 10)) as Box<dyn Reader>))), Arc::new(move || Ok(Box::new(Copy::open(a, 30)) as Box<dyn Reader>)), |s| println!("{s}")).unwrap();
+        let mut g = Grab { from, area: Arc::new(Mutex::new(a)), side: true };
+        let mut n = 0;
+        for _ in 0..200 {
             n += g.next(&mut |s| assert_eq!((s.w as i32, s.h as i32), (a.w, a.h))).unwrap() as u32;
         }
-        assert!(n == 60 && g.from.gave_up_fast(), "{n}");
+        // Each reader starts with a full picture.
+        assert!(n >= 3 && g.from.gave_up_fast(), "{n}");
     }
 }

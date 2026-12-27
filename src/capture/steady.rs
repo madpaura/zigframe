@@ -1,9 +1,9 @@
 //! Keeps a recording going when Windows takes the screen away from it.
 //!
 //! The fast way of reading the screen ends whenever the desktop changes hands: a question from User Account Control,
-//! the lock screen, another resolution, a program that goes full screen. In a virtual machine without a graphics
-//! driver it can end every second. So a reader that ends is opened again. When the fast way does not come back
-//! quickly the slow one, which needs no driver, fills in, and when the fast way keeps ending the slow one stays.
+//! the lock screen, another resolution, a program that goes full screen. So a reader that ends is opened again. When
+//! the fast way does not come back quickly the slow one, which needs no driver, fills in, and when the fast way keeps
+//! ending the slow one stays.
 use crate::media::Res;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -51,6 +51,7 @@ impl<R: Send + 'static> Steady<R> {
                 Ok(Ok(r)) => {
                     s.now = Some((r, true));
                     s.coming = None;
+                    say("screen: reading it the fast way");
                 }
                 // What does not work at the start, such as an area across two screens, is not tried again.
                 Ok(Err(_)) => (s.coming, s.fast) = (None, None),

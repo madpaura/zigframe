@@ -890,7 +890,7 @@ impl App {
                 if enough || a.rec.error.lock().unwrap().is_some() {
                     self.stop_recording(false);
                 } else if !min {
-                    self.ctx.request_repaint_after(Duration::from_millis(100));
+                    self.ctx.request_repaint_after(Duration::from_millis(if crate::window::software() { 250 } else { 100 }));
                 }
             }
             _ => {}
