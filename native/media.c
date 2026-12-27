@@ -14,6 +14,7 @@
 #include <libavutil/intreadwrite.h>
 #include <libavutil/opt.h>
 #include <libavutil/pixdesc.h>
+#include <libavutil/time.h>
 #include <libswresample/swresample.h>
 #include <libswscale/swscale.h>
 
@@ -437,6 +438,13 @@ ZrEnc *zr_enc_open(const char *path, const ZrEncOpts *o, char *err, int errlen) 
         // No constant-quality mode here: turn the number into a rate, halving every 6 steps.
         if (cap <= 0) e->v->bit_rate = (int64_t)(br * (av1 || hevc ? 1.0 : 1.5) * pow(2.0, (18 - crf) / 6.0));
         e->v->max_b_frames = 0;
+    } else if (IS("_videotoolbox")) {
+        e->v->pix_fmt = AV_PIX_FMT_NV12;
+        av_dict_set(&opt, "realtime", o->realtime ? "1" : "0", 0);
+        if (o->realtime) av_dict_set(&opt, "prio_speed", "1", 0);
+        // Quality runs from 1 to 100 here, and more is better.
+        if (cap <= 0) { e->v->flags |= AV_CODEC_FLAG_QSCALE; e->v->global_quality = av_clip(110 - 2 * crf, 30, 90) * FF_QP2LAMBDA; }
+        if (o->realtime) e->v->max_b_frames = 0;
     } else if (vaapi) {
         what = "GPU encoder not available";
         if ((r = av_hwdevice_ctx_create(&e->hwdev, AV_HWDEVICE_TYPE_VAAPI, o->device, NULL, 0)) < 0) goto fail;
@@ -669,6 +677,12 @@ INL void to_rgba(const uint8_t *const src[3], const int ss[3], uint8_t *dst, int
     }
 }
 
+#ifdef __aarch64__
+void zr_bgra_to_yuv(const uint8_t *s, int ss, int rgb_order, uint8_t *const d[3], const int ds[3], int w, int a, int b) {
+    if (rgb_order) to_yuv(s, ss, 0, d, ds, w, a, b); else to_yuv(s, ss, 2, d, ds, w, a, b);
+}
+void zr_yuv_to_rgba(const uint8_t *const s[3], const int ss[3], uint8_t *d, int ds, int w, int a, int b) { to_rgba(s, ss, d, ds, w, a, b); }
+#else
 // Two builds of each loop (baseline and AVX2), picked at run time.
 #define AVX __attribute__((target("avx2,fma"), noinline))
 AVX static void to_yuv_avx(const uint8_t *s, int ss, int r, uint8_t *const d[3], const int ds[3], int w, int a, int b) { if (r) to_yuv(s, ss, 2, d, ds, w, a, b); else to_yuv(s, ss, 0, d, ds, w, a, b); }
@@ -681,3 +695,4 @@ void zr_bgra_to_yuv(const uint8_t *s, int ss, int rgb_order, uint8_t *const d[3]
 void zr_yuv_to_rgba(const uint8_t *const s[3], const int ss[3], uint8_t *d, int ds, int w, int a, int b) {
     if (__builtin_cpu_supports("avx2")) to_rgba_avx(s, ss, d, ds, w, a, b); else to_rgba(s, ss, d, ds, w, a, b);
 }
+#endif

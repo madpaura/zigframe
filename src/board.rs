@@ -9,6 +9,8 @@ use std::process::{Child, Command};
 pub fn open(f: &Yuv, area: Area, whole: bool) -> Res<Child> {
     let file = std::env::temp_dir().join(format!("zigframe-board-{}.raw", std::process::id()));
     std::fs::write(&file, f.to_rgba()).map_err(|e| e.to_string())?;
+    // Full screen on a Mac slides to another desktop, so there the window only gets that size.
+    let whole = whole && !cfg!(target_os = "macos");
     let n = [f.w as i32, f.h as i32, area.x, area.y, area.w, area.h, whole as i32].map(|n| n.to_string());
     std::env::current_exe().and_then(|e| Command::new(e).arg("--board").arg(file).args(n).spawn()).map_err(|e| e.to_string())
 }
@@ -50,6 +52,9 @@ pub fn run(args: &[String]) -> Res<()> {
     }
     let img = egui::ColorImage::new([w as usize, h as usize], raw.chunks_exact(4).map(|c| Color32::from_rgb(c[0], c[1], c[2])).collect());
     let mut vp = egui::ViewportBuilder::default().with_title("Zigframe drawing").with_app_id("zigframe").with_decorations(false).with_always_on_top().with_taskbar(false).with_position([x as f32, y as f32]);
+    if cfg!(target_os = "macos") {
+        vp = vp.with_icon(egui::IconData::default());
+    }
     if aw > 0 {
         vp = vp.with_inner_size([aw as f32, ah as f32]);
     }
@@ -68,7 +73,7 @@ impl eframe::App for Board {
         if !self.placed {
             // Sizes were given in pixels; now the scale of this screen is known.
             self.placed = true;
-            let k = ctx.pixels_per_point();
+            let k = crate::capture::desktop_scale(&ctx);
             ctx.send_viewport_cmd(VC::OuterPosition(pos2(self.area.x as f32 / k, self.area.y as f32 / k)));
             if self.whole {
                 ctx.send_viewport_cmd(VC::Fullscreen(true));

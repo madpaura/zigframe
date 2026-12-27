@@ -1,4 +1,4 @@
-# Builds everything and tries the Windows app on a real Windows machine.
+# Builds everything and tries the Windows app on a real Windows machine. Macs have github-mac.yml.
 # To turn it on, copy this file to .github/workflows/build.yml in the repository.
 name: Build
 on:

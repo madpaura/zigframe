@@ -33,7 +33,10 @@ struct View {
 
 pub fn run() -> Res<()> {
     let n: Notes = file().and_then(|f| std::fs::read(f).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-    let vp = egui::ViewportBuilder::default().with_title("Zigframe notes").with_app_id("zigframe").with_inner_size(n.window).with_min_inner_size([300.0, 160.0]).with_always_on_top();
+    let mut vp = egui::ViewportBuilder::default().with_title("Zigframe notes").with_app_id("zigframe").with_inner_size(n.window).with_min_inner_size([300.0, 160.0]).with_always_on_top();
+    if cfg!(target_os = "macos") {
+        vp = vp.with_icon(egui::IconData::default());
+    }
     let o = eframe::NativeOptions { viewport: vp, renderer: eframe::Renderer::Glow, ..Default::default() };
     eframe::run_native("Zigframe notes", o, Box::new(move |cc| {
         theme::apply(&cc.egui_ctx);
@@ -55,7 +58,7 @@ impl eframe::App for View {
         let ctx = ui.ctx().clone();
         let first = !std::mem::replace(&mut self.hidden, true);
         if first {
-            // Windows leaves it out of every recording. Elsewhere this does nothing.
+            // Windows leaves it out of every recording. On a Mac our own capture skips it (capture/mac.rs); on Linux this does nothing.
             ctx.send_viewport_cmd(egui::ViewportCommand::ContentProtected(true));
         }
         if let Some(r) = ctx.input(|i| i.viewport().inner_rect) {

@@ -351,7 +351,7 @@ pub fn pretend_allowed() -> bool {
 
 /// Every card that may do, the strongest first.
 fn cards() -> Vec<wgpu::Adapter> {
-    let backends = if cfg!(windows) { wgpu::Backends::DX12 | wgpu::Backends::VULKAN } else { wgpu::Backends::VULKAN };
+    let backends = if cfg!(windows) { wgpu::Backends::DX12 | wgpu::Backends::VULKAN } else if cfg!(target_os = "macos") { wgpu::Backends::METAL } else { wgpu::Backends::VULKAN };
     let ins = wgpu::Instance::new(wgpu::InstanceDescriptor { backends, flags: wgpu::InstanceFlags::empty(), ..wgpu::InstanceDescriptor::new_without_display_handle() });
     let mut all = pollster::block_on(ins.enumerate_adapters(backends));
     all.retain(|a| a.get_info().device_type != wgpu::DeviceType::Cpu || pretend_allowed());

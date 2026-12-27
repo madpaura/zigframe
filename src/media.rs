@@ -377,7 +377,13 @@ pub fn candidates() -> Vec<Codec> {
         }
     }
     let mut v = vec![];
+    if cfg!(target_os = "macos") {
+        v.extend(["h264_videotoolbox", "hevc_videotoolbox"].map(|name| Codec { name, device: String::new(), label: "Apple media engine" }));
+    }
     for n in [["h264_nvenc", "h264_amf", "h264_mf", "h264_vaapi"], ["hevc_nvenc", "hevc_amf", "hevc_mf", "hevc_vaapi"], ["av1_nvenc", "av1_amf", "av1_mf", "av1_vaapi"]] {
+        if cfg!(target_os = "macos") {
+            continue;
+        }
         v.push(Codec { name: n[0], device: String::new(), label: "NVIDIA GPU" });
         if cfg!(windows) {
             v.push(Codec { name: n[1], device: String::new(), label: "AMD GPU" });

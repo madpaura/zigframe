@@ -180,6 +180,11 @@ impl Camera {
         let (latest, error, size, rec, stop) = (c.latest.clone(), c.error.clone(), c.size.clone(), c.rec.clone(), c.stop.clone());
         let (f, url, opts) = capture::camera_input(id);
         let t = std::thread::spawn(move || {
+            #[cfg(target_os = "macos")]
+            if let Err(e) = capture::ask_device(capture::Device::Camera) {
+                *error.lock().unwrap() = Some(e);
+                return wake();
+            }
             let mut dev = Err("no camera".to_string());
             for o in opts {
                 dev = Decoder::device(f, &url, o);

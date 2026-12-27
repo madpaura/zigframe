@@ -95,6 +95,11 @@ The files are not code-signed, so SmartScreen shows a warning the first time: ch
 
 Zigframe was called Zipreel up to version 0.6. Your old projects, themes and settings open as before.
 
+**Mac with an Apple chip (M1 or newer), macOS 13+:** in testing, not in the releases yet. Open `Zigframe-…-macos-apple-silicon.dmg` and
+drag Zigframe to Applications. It is not signed with an Apple developer account, so macOS refuses it the first time: open
+*System Settings, Privacy & Security*, scroll down and choose *Open Anyway*. The first recording asks for the screen, and for the microphone
+and camera if you use them. After allowing the screen, close Zigframe and open it again.
+
 ## Record
 
 When a recording starts, Zigframe shrinks to a small bar at the top of the screen: microphone, pause, stop, draw, chapter,
@@ -195,7 +200,7 @@ either way.
 At the start of an export both sides draw some frames in turn, and the faster one does the rest.
 
 Intel and AMD cards on Linux need a video driver to encode: `sudo apt install va-driver-all`. The state is shown in *Settings*, where you can also switch it off. `zigframe devices` prints it, `export --cpu` does
-one export without the card, and the environment variable `ZIGFRAME_GPU=off` keeps Zigframe away from it. Vulkan is used on Linux, Vulkan or
+one export without the card, and the environment variable `ZIGFRAME_GPU=off` keeps Zigframe away from it. Vulkan is used on Linux, Metal on a Mac, Vulkan or
 Direct3D 12 on Windows. Finding a speaker's outline, for removing what is behind you, always runs on the processor.
 
 ## Build it yourself
@@ -207,6 +212,9 @@ docker build -t zigframe-linux - < scripts/linux.Dockerfile
 
 # Windows binary, from Linux with mingw-w64, nasm and meson installed
 scripts/build-deps.sh windows && scripts/build.sh windows
+
+# macOS, on a Mac with an Apple chip: Xcode's command line tools, Rust, pkg-config, meson, ninja and a cmake below 4
+scripts/build-deps.sh macos && scripts/build.sh macos && scripts/package-mac.sh
 
 scripts/package.sh   # writes dist/
 ```

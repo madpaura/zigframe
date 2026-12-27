@@ -231,7 +231,7 @@ impl App {
                 ui.spacing_mut().item_spacing.y = 2.0;
                 for (k, (id, i, l, key)) in found.iter().enumerate() {
                     let p = pal();
-                    let b = egui::Button::new((icon(i, 15.0).color(p.dim), *l)).fill(if k == *at { p.hover } else { egui::Color32::TRANSPARENT }).min_size(vec2(ui.available_width(), 30.0)).shortcut_text(RichText::new(*key).small().color(p.dim));
+                    let b = egui::Button::new((icon(i, 15.0).color(p.dim), *l)).fill(if k == *at { p.hover } else { egui::Color32::TRANSPARENT }).min_size(vec2(ui.available_width(), 30.0)).shortcut_text(RichText::new(keyed(key)).small().color(p.dim));
                     let r = ui.add(b);
                     if k == *at && (up || down) {
                         r.scroll_to_me(None);
@@ -274,7 +274,7 @@ impl App {
                                 ui.add(egui::Label::new(RichText::new(*l).size(12.0)).truncate());
                             });
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                egui::Frame::new().fill(pal().raised).corner_radius(4).inner_margin(egui::Margin::symmetric(6, 2)).show(ui, |ui| ui.label(RichText::new(*k).size(11.0)));
+                                egui::Frame::new().fill(pal().raised).corner_radius(4).inner_margin(egui::Margin::symmetric(6, 2)).show(ui, |ui| ui.label(RichText::new(keyed(k)).size(11.0)));
                             });
                         });
                     }

@@ -240,7 +240,7 @@ mod sys {
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 mod sys {
     use super::*;
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -306,6 +306,13 @@ mod sys {
         )
     }
     pub fn capture(id: &str, system: bool, feed: Sink, stop: &AtomicBool) -> Res<()> {
+        #[cfg(target_os = "macos")]
+        {
+            if system {
+                return crate::capture::computer_sound(feed, stop);
+            }
+            crate::capture::ask_device(crate::capture::Device::Microphone)?;
+        }
         let h = cpal::default_host();
         let what = if system { "cannot record computer sound" } else { "cannot open the microphone" };
         // An input stream on an output device is Windows loopback capture.
@@ -336,7 +343,7 @@ mod sys {
         let c = d.default_output_config().map_err(|e| e.to_string())?;
         let (ch, step) = (c.channels() as usize, RATE as f64 / c.sample_rate() as f64);
         let (mut buf, mut pos, mut prev): (Vec<f32>, f64, [f32; 2]) = (vec![], 0.0, [0.0; 2]);
-        // Shared-mode Windows devices always accept float.
+        // Shared-mode Windows devices and CoreAudio always accept float.
         let s = d
             .build_output_stream(
                 c.config(),

@@ -36,7 +36,7 @@ impl Watch {
             .filter(|k| strong || OPEN.contains(&k.as_str()))
             .map(|k| {
                 let mut s = String::new();
-                for (on, n) in [(h.ctrl, "Ctrl+"), (h.alt, "Alt+"), (h.shift, "Shift+"), (h.logo, "Win+")] {
+                for (on, n) in [(h.ctrl, "Ctrl+"), (h.alt, "Alt+"), (h.shift, "Shift+"), (h.logo, if cfg!(target_os = "macos") { "Cmd+" } else { "Win+" })] {
                     if on {
                         s += n;
                     }
