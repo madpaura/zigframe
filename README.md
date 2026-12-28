@@ -1,7 +1,7 @@
 # <picture><source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg"><img src="assets/logo.svg" alt="Zigframe" height="72"></picture>
 
 **Record your screen, edit it and export it for YouTube, all in one app.**
-Runs on Windows and Linux laptops. One download, nothing else to install.
+Runs on Windows, Linux and Macs with an Apple chip. One download, nothing else to install.
 
 [**Download**](https://github.com/madpaura/zigframe/releases/latest) · [What it does](#what-it-does) · [Install](#install) · [All features](#record) · [Keys](#keys)
 
@@ -101,10 +101,10 @@ The files are not code-signed, so SmartScreen shows a warning the first time: ch
 
 Zigframe was called Zipreel up to version 0.6. Your old projects, themes and settings open as before.
 
-**Mac with an Apple chip (M1 or newer), macOS 13+:** in testing, not in the releases yet. Open `Zigframe-…-macos-apple-silicon.dmg` and
-drag Zigframe to Applications. It is not signed with an Apple developer account, so macOS refuses it the first time: open
-*System Settings, Privacy & Security*, scroll down and choose *Open Anyway*. The first recording asks for the screen, and for the microphone
-and camera if you use them. After allowing the screen, close Zigframe and open it again.
+**Mac with an Apple chip (M1 or newer), macOS 13+:** unzip `Zigframe-mac.zip`, open the `.dmg` inside and drag Zigframe to Applications.
+It is not signed with an Apple developer account, so macOS refuses it the first time: click *Done*, then open *System Settings,
+Privacy & Security*, scroll down and choose *Open Anyway*. The first recording asks for the screen, and for the microphone and camera if you
+use them. After allowing the screen, close Zigframe and open it again.
 
 ## Record
 
@@ -231,8 +231,8 @@ writes takes, `src/render.rs` draws a frame for both the preview and the export
 
 ## Feedback
 
-Zigframe is new. It has been tested on a real Linux laptop with X11, and on Windows only in a simulation so far, so reports
-from Windows and Wayland help the most.
+Zigframe is new. It has been tested on a Linux laptop with X11, on a MacBook Air M1 and on Windows 11 in a virtual machine, not yet on
+a real Windows laptop. Reports from Windows and from Linux with Wayland help the most.
 
 - [Tell me what you think](https://github.com/madpaura/zigframe/issues/new?template=feedback.yml), also if you stopped using it
 - [Something is broken](https://github.com/madpaura/zigframe/issues/new?template=bug.yml)
